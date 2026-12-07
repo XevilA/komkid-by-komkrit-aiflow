@@ -849,7 +849,7 @@ export const AdminLayout: React.FC<Props> = ({
                 <span className={active ? 'text-slate-900' : 'text-slate-400'}>
                   {m.icon}
                 </span>
-                <span className="truncate max-w-[64px]">{m.shortLabel}</span>
+                <span className="truncate max-w-[76px] sm:max-w-none">{m.shortLabel}</span>
               </button>
             );
           })}

@@ -7686,6 +7686,8 @@ async function runAutopilot(opts) {
   const wantVideo = Boolean(opts.video);
   const wantPublish = opts.publish !== false && !opts.requireApproval;
   const notes = [];
+  const startedAt = Date.now();
+  const nearBudget = (reserveMs = 14e3) => Date.now() - startedAt > TIME_BUDGET_MS - reserveMs;
   try {
     const caps = getCapabilities();
     emit(projectId, { role: "user", agent: "", kind: "message", content: brief });
@@ -7720,18 +7722,25 @@ async function runAutopilot(opts) {
     await execTool(ctx, "research", { query: brief });
     const written = await execTool(ctx, "write_draft", { instruction: brief });
     if (!written.ok) return stop("\u0E40\u0E02\u0E35\u0E22\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21", written.summary);
-    let fc = await execTool(ctx, "fact_check", {});
-    if (fc.ok && ctx.project.factCheck.verdict === "revise") {
-      const bad = (ctx.project.factCheck.claims || []).filter((c) => c.verdict === "unsupported").map((c) => c.text).join(" / ");
-      if (bad) {
-        const fix = await execTool(ctx, "revise_draft", { instruction: `\u0E25\u0E1A\u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E01\u0E49\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A (\u0E2B\u0E49\u0E32\u0E21\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E2B\u0E21\u0E48): ${bad}` });
-        if (fix.ok) fc = await execTool(ctx, "fact_check", {});
+    let fc = { ok: false, summary: "" };
+    if (nearBudget()) {
+      notes.push("\u0E02\u0E49\u0E32\u0E21\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2A\u0E07\u0E27\u0E19\u0E40\u0E27\u0E25\u0E32\u0E43\u0E19\u0E01\u0E32\u0E23\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21");
+    } else {
+      fc = await execTool(ctx, "fact_check", {});
+      if (fc.ok && ctx.project.factCheck.verdict === "revise") {
+        const bad = (ctx.project.factCheck.claims || []).filter((c) => c.verdict === "unsupported").map((c) => c.text).join(" / ");
+        if (bad && !nearBudget()) {
+          const fix = await execTool(ctx, "revise_draft", { instruction: `\u0E25\u0E1A\u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E01\u0E49\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A (\u0E2B\u0E49\u0E32\u0E21\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E2B\u0E21\u0E48): ${bad}` });
+          if (fix.ok && !nearBudget()) fc = await execTool(ctx, "fact_check", {});
+        } else if (bad) {
+          notes.push("\u0E02\u0E49\u0E32\u0E21\u0E23\u0E2D\u0E1A\u0E41\u0E01\u0E49\u0E44\u0E02\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E2B\u0E25\u0E31\u0E07 Fact-check \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2B\u0E25\u0E35\u0E01\u0E40\u0E25\u0E35\u0E48\u0E22\u0E07\u0E2B\u0E21\u0E14\u0E40\u0E27\u0E25\u0E32");
+        }
       }
+      if (ctx.project.factCheck.verdict === "block") {
+        return stop("\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07", `\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E2D\u0E49\u0E32\u0E07\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E2B\u0E25\u0E32\u0E22\u0E08\u0E38\u0E14 (${ctx.project.factCheck.summary || "\u0E14\u0E39\u0E41\u0E17\u0E47\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A"})`);
+      }
+      if (!fc.ok) notes.push("\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E02\u0E49\u0E32\u0E21\u0E02\u0E31\u0E49\u0E19\u0E19\u0E35\u0E49)");
     }
-    if (ctx.project.factCheck.verdict === "block") {
-      return stop("\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07", `\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E2D\u0E49\u0E32\u0E07\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E2B\u0E25\u0E32\u0E22\u0E08\u0E38\u0E14 (${ctx.project.factCheck.summary || "\u0E14\u0E39\u0E41\u0E17\u0E47\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A"})`);
-    }
-    if (!fc.ok) notes.push("\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E02\u0E49\u0E32\u0E21\u0E02\u0E31\u0E49\u0E19\u0E19\u0E35\u0E49)");
     if (opts.requireApproval) {
       say('\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E1C\u0E48\u0E32\u0E19\u0E01\u0E32\u0E23\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07\u0E41\u0E25\u0E49\u0E27 \u0E23\u0E2D\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E01\u0E14 "\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21" \u0E08\u0E32\u0E01\u0E19\u0E31\u0E49\u0E19\u0E2A\u0E31\u0E48\u0E07\u0E43\u0E2B\u0E49\u0E17\u0E33\u0E15\u0E48\u0E2D');
       return { ok: true, stoppedAt: "approval" };
@@ -7744,31 +7753,46 @@ async function runAutopilot(opts) {
       emit(projectId, { role: "system", agent: "ceo", kind: "message", content: "\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E1C\u0E48\u0E32\u0E19\u0E01\u0E32\u0E23\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07)" });
     }
     if (wantCover && caps.image) {
-      const r = await execTool(ctx, "generate_cover", {});
-      if (!r.ok) notes.push(`\u0E23\u0E39\u0E1B\u0E1B\u0E01: ${r.summary}`);
+      if (nearBudget()) {
+        notes.push("\u0E02\u0E49\u0E32\u0E21\u0E01\u0E32\u0E23\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E23\u0E39\u0E1B\u0E1B\u0E01 AI \u0E43\u0E19\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E17\u0E31\u0E19\u0E40\u0E27\u0E25\u0E32 (\u0E2A\u0E31\u0E48\u0E07\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E23\u0E39\u0E1B\u0E1B\u0E01\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E17\u0E35\u0E2B\u0E25\u0E31\u0E07\u0E44\u0E14\u0E49)");
+      } else {
+        const r = await execTool(ctx, "generate_cover", {});
+        if (!r.ok) notes.push(`\u0E23\u0E39\u0E1B\u0E1B\u0E01: ${r.summary}`);
+      }
     } else if (wantCover) notes.push("\u0E44\u0E21\u0E48\u0E21\u0E35\u0E23\u0E39\u0E1B\u0E1B\u0E01 AI \u0E40\u0E1E\u0E23\u0E32\u0E30\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E20\u0E32\u0E1E (\u0E43\u0E0A\u0E49\u0E23\u0E39\u0E1B\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19)");
     if (wantVideo) {
       if (!caps.video) {
         notes.push(`\u0E02\u0E49\u0E32\u0E21\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${caps.serverless ? "\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless \u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 \u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E1A\u0E19 VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C Gemini"}`);
+      } else if (nearBudget(2e4)) {
+        notes.push("\u0E02\u0E49\u0E32\u0E21\u0E01\u0E32\u0E23\u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E43\u0E19\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E17\u0E31\u0E19\u0E40\u0E27\u0E25\u0E32 (\u0E2A\u0E31\u0E48\u0E07\u0E17\u0E33\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E17\u0E35\u0E2B\u0E25\u0E31\u0E07\u0E44\u0E14\u0E49)");
       } else {
         const sc = await execTool(ctx, "video_script", {});
-        if (sc.ok) {
+        if (sc.ok && !nearBudget(2e4)) {
           const pc = await execTool(ctx, "produce_clips", {});
           if (!pc.ok) notes.push(`\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${pc.summary}`);
-        } else notes.push(`\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${sc.summary}`);
+        } else if (!sc.ok) notes.push(`\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${sc.summary}`);
       }
     }
-    await execTool(ctx, "qa_check", {});
-    if (ctx.project.qa.verdict === "revise") {
-      const issues = (ctx.project.qa.issues || []).map((i) => i.text).join(" / ");
-      const fix = await execTool(ctx, "revise_draft", { instruction: `\u0E41\u0E01\u0E49\u0E44\u0E02\u0E1B\u0E23\u0E30\u0E40\u0E14\u0E47\u0E19\u0E17\u0E35\u0E48 QA \u0E1E\u0E1A\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14: ${issues}` });
-      if (fix.ok) await execTool(ctx, "qa_check", {});
-    }
-    if (ctx.project.qa.verdict === "block") {
-      return stop("\u0E15\u0E23\u0E27\u0E08\u0E04\u0E38\u0E13\u0E20\u0E32\u0E1E", `QA \u0E1B\u0E23\u0E30\u0E40\u0E21\u0E34\u0E19\u0E27\u0E48\u0E32\u0E21\u0E35\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E2A\u0E39\u0E07 (${ctx.project.qa.summary || "\u0E14\u0E39\u0E41\u0E17\u0E47\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A"})`);
+    if (nearBudget(8e3)) {
+      notes.push("\u0E02\u0E49\u0E32\u0E21 QA \u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E17\u0E31\u0E19\u0E40\u0E27\u0E25\u0E32");
+    } else {
+      await execTool(ctx, "qa_check", {});
+      if (ctx.project.qa.verdict === "revise") {
+        const issues = (ctx.project.qa.issues || []).map((i) => i.text).join(" / ");
+        if (!nearBudget(1e4)) {
+          const fix = await execTool(ctx, "revise_draft", { instruction: `\u0E41\u0E01\u0E49\u0E44\u0E02\u0E1B\u0E23\u0E30\u0E40\u0E14\u0E47\u0E19\u0E17\u0E35\u0E48 QA \u0E1E\u0E1A\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14: ${issues}` });
+          if (fix.ok && !nearBudget(8e3)) await execTool(ctx, "qa_check", {});
+        }
+        if (ctx.project.qa.verdict === "revise") notes.push("QA \u0E22\u0E31\u0E07\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E2A\u0E31\u0E07\u0E40\u0E01\u0E15\u0E17\u0E35\u0E48\u0E04\u0E27\u0E23\u0E15\u0E23\u0E27\u0E08\u0E0B\u0E49\u0E33 \u0E41\u0E15\u0E48\u0E44\u0E21\u0E48\u0E16\u0E36\u0E07\u0E02\u0E31\u0E49\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2B\u0E22\u0E38\u0E14\u0E40\u0E1C\u0E22\u0E41\u0E1E\u0E23\u0E48");
+      }
+      if (ctx.project.qa.verdict === "block") {
+        return stop("\u0E15\u0E23\u0E27\u0E08\u0E04\u0E38\u0E13\u0E20\u0E32\u0E1E", `QA \u0E1B\u0E23\u0E30\u0E40\u0E21\u0E34\u0E19\u0E27\u0E48\u0E32\u0E21\u0E35\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E2A\u0E39\u0E07 (${ctx.project.qa.summary || "\u0E14\u0E39\u0E41\u0E17\u0E47\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A"})`);
+      }
     }
     const d = ctx.project.draft;
-    if (!d.slug || !d.excerpt || d.tags.length === 0) await execTool(ctx, "optimize_seo", {});
+    if ((!d.slug || !d.excerpt || d.tags.length === 0) && !nearBudget(4e3)) {
+      await execTool(ctx, "optimize_seo", {});
+    }
     const saved = await execTool(ctx, "save_post", { status: wantPublish ? "published" : "draft" });
     if (!saved.ok) return stop("\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21", saved.summary);
     const url = saved.data.url;

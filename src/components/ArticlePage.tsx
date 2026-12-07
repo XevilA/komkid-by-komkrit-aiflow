@@ -226,7 +226,7 @@ export const ArticlePage: React.FC<Props> = ({
               <span className="font-medium text-slate-800">{post.author}</span>
               <span>{formatThaiDate(post.createdAt)}</span>
               <span>อ่านแล้ว {formatViews(post.views)} ครั้ง</span>
-              <span className="ml-auto flex items-center gap-1">
+              <span className="ml-auto flex flex-wrap items-center gap-1">
                 {'speechSynthesis' in window && (
                   <button
                     onClick={toggleSpeak}

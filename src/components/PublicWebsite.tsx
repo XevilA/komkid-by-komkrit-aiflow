@@ -299,7 +299,7 @@ export const PublicWebsite: React.FC<Props> = ({
                 { href: cfg.socialX, label: 'X (Twitter)', text: '𝕏', cls: 'bg-slate-900 text-xs' },
                 { href: cfg.socialYoutube, label: 'YouTube', text: '▶', cls: 'bg-[#ef4444] text-xs' },
                 { href: cfg.socialFacebook, label: 'Facebook', text: 'f', cls: 'bg-[#1877f2] text-xs' },
-                { href: cfg.socialInstagram, label: 'Instagram', text: 'IG', cls: ' text-xs bg-slate-50' },
+                { href: cfg.socialInstagram, label: 'Instagram', text: 'IG', cls: 'bg-[#E1306C] text-[10px]' },
               ]
                 .filter((s) => s.href)
                 .map((s) => (
@@ -456,7 +456,7 @@ export const PublicWebsite: React.FC<Props> = ({
               {/* Right Quote (Desktop xl / lg) */}
               <div className="hidden lg:flex lg:col-span-3 z-20 pr-8 flex-col items-end text-right">
                 <div className="rounded-lg bg-white/55 px-5 py-4 border border-white/70 ">
-                  <p className="text-base xl:text-lg font-semibold text-[#0d2546] leading-relaxed">
+                  <p className="text-base xl:text-lg font-semibold text-[#0d2546] leading-relaxed text-balance">
                     “ {cfg.heroQuote} ”
                   </p>
                   <div className="mt-1 font-signature text-2xl text-[#1e3a5f] -rotate-3">
@@ -474,30 +474,30 @@ export const PublicWebsite: React.FC<Props> = ({
         <section className="bg-white border-b border-slate-200/70 py-3.5 sm:py-4 ">
           <div className="mx-auto max-w-[1360px] px-4 sm:px-6 relative">
             {/* Desktop 7-col grid */}
-            <div className="hidden lg:grid lg:grid-cols-7 gap-3">
+            <div className="hidden lg:grid lg:grid-cols-7 gap-2.5">
               {CATEGORIES.map((cat) => {
                 const isSelected = selectedCategory === cat.id;
                 return (
                   <button
                     key={cat.id}
                     onClick={() => handleCategoryClick(cat.id)}
-                    className={`group flex items-center gap-3 rounded-md border p-2.5 text-left transition cursor-pointer ${
+                    className={`group flex items-center gap-2 rounded-md border p-2 text-left transition cursor-pointer ${
                       isSelected
                         ? 'border-slate-300 bg-slate-100 ring-1 ring-slate-300'
-                        : 'border-slate-200/80 bg-white hover:border-slate-300 hover:'
+                        : 'border-slate-200/80 bg-white hover:border-slate-300 hover:shadow-xs'
                     }`}
                   >
                     <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full group-hover:scale-105 transition"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full group-hover:scale-105 transition"
                       style={{ backgroundColor: cat.color }}
                     >
                       {CATEGORY_ICONS[cat.id]}
                     </div>
                     <div className="min-w-0">
-                      <div className="truncate text-[13.5px] font-bold text-[#0d2546]">
+                      <div className="truncate text-[12.5px] font-bold text-[#0d2546]">
                         {cat.nameTh}
                       </div>
-                      <div className="truncate text-xs text-slate-400">
+                      <div className="truncate text-[11px] text-slate-400">
                         {cat.nameEn}
                       </div>
                     </div>
@@ -600,7 +600,9 @@ export const PublicWebsite: React.FC<Props> = ({
 
                 {latestSidebarPosts.length === 0 ? (
                   <div className="py-10 text-center text-sm text-slate-400">
-                    ไม่พบบทความในหมวดหมู่นี้
+                    {publishedPosts.length === 0 && selectedCategory === 'all' && !searchQuery.trim()
+                      ? 'ยังไม่มีบทความที่เผยแพร่ในขณะนี้'
+                      : 'ไม่พบบทความในหมวดหมู่นี้'}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100">
@@ -677,7 +679,7 @@ export const PublicWebsite: React.FC<Props> = ({
                     <div className="absolute inset-0 via-48% bg-slate-900/50" />
 
                     <div className="relative z-10 p-6 sm:p-7 max-w-[66%]">
-                      <span className="inline-block rounded bg-slate-900 px-3 py-1 text-xs font-extrabold text-[#0b1f3a] ">
+                      <span className="inline-block rounded bg-white/95 px-3 py-1 text-xs font-extrabold text-[#0b1f3a]">
                         {getCategoryBadge(featuredPost.category).nameTh}
                       </span>
 
@@ -888,7 +890,7 @@ export const PublicWebsite: React.FC<Props> = ({
                       <div
                         key={post.id}
                         onClick={() => onOpenPost(post.id)}
-                        className="group rounded-lg bg-white border border-slate-200/80 overflow-hidden hover: transition cursor-pointer flex flex-col"
+                        className="group rounded-lg bg-white border border-slate-200/80 overflow-hidden hover:shadow-md hover:border-slate-300 transition cursor-pointer flex flex-col"
                       >
                         <div className="relative h-40 overflow-hidden bg-[#0d2546]">
                           <img
@@ -955,7 +957,7 @@ export const PublicWebsite: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto shrink-0">
                 <button
                   onClick={() => setSurveyOpen(true)}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded bg-slate-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-[#0b1f3a] hover:brightness-105 transition cursor-pointer"
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded border border-white/25 bg-white/10 px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-white/20 transition cursor-pointer"
                 >
                   เสนอหัวข้อ / แบบสำรวจผู้เรียน
                 </button>
@@ -991,7 +993,7 @@ export const PublicWebsite: React.FC<Props> = ({
                   <div
                     key={post.id}
                     onClick={() => onOpenPost(post.id)}
-                    className="group rounded-lg bg-white border border-slate-200/80 overflow-hidden hover: transition cursor-pointer flex flex-col"
+                    className="group rounded-lg bg-white border border-slate-200/80 overflow-hidden hover:shadow-md hover:border-slate-300 transition cursor-pointer flex flex-col"
                   >
                     <div className="relative h-48 overflow-hidden bg-[#0d2546]">
                       <img

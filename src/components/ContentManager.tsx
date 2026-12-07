@@ -61,12 +61,12 @@ const EMPTY: FormState = {
 };
 
 function suggestSlug(title: string): string {
-  return title
+  const cleaned = title
     .normalize('NFC')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
+    .replace(/^-+|-+$/g, '');
+  return Array.from(cleaned).slice(0, 60).join('').replace(/-+$/g, '');
 }
 
 function fromPost(p: Partial<Post>): FormState {

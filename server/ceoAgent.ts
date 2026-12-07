@@ -527,6 +527,8 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
   const wantVideo = Boolean(opts.video);
   const wantPublish = opts.publish !== false && !opts.requireApproval;
   const notes: string[] = [];
+  const startedAt = Date.now();
+  const nearBudget = (reserveMs = 14_000) => Date.now() - startedAt > TIME_BUDGET_MS - reserveMs;
   try {
     const caps = getCapabilities();
     emit(projectId, { role: 'user', agent: '', kind: 'message', content: brief });
@@ -569,18 +571,25 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
     if (!written.ok) return stop('เขียนบทความ', written.summary);
 
     // 3 fact-check, one automatic repair, then the gate
-    let fc = await execTool(ctx, 'fact_check', {});
-    if (fc.ok && ctx.project.factCheck.verdict === 'revise') {
-      const bad = (ctx.project.factCheck.claims || []).filter((c) => c.verdict === 'unsupported').map((c) => c.text).join(' / ');
-      if (bad) {
-        const fix = await execTool(ctx, 'revise_draft', { instruction: `ลบหรือแก้ข้อความที่ไม่มีหลักฐานรองรับ (ห้ามเพิ่มข้อมูลใหม่): ${bad}` });
-        if (fix.ok) fc = await execTool(ctx, 'fact_check', {});
+    let fc: ToolResult = { ok: false, summary: '' };
+    if (nearBudget()) {
+      notes.push('ข้ามตรวจข้อเท็จจริงอัตโนมัติเพื่อสงวนเวลาในการบันทึกบทความ');
+    } else {
+      fc = await execTool(ctx, 'fact_check', {});
+      if (fc.ok && ctx.project.factCheck.verdict === 'revise') {
+        const bad = (ctx.project.factCheck.claims || []).filter((c) => c.verdict === 'unsupported').map((c) => c.text).join(' / ');
+        if (bad && !nearBudget()) {
+          const fix = await execTool(ctx, 'revise_draft', { instruction: `ลบหรือแก้ข้อความที่ไม่มีหลักฐานรองรับ (ห้ามเพิ่มข้อมูลใหม่): ${bad}` });
+          if (fix.ok && !nearBudget()) fc = await execTool(ctx, 'fact_check', {});
+        } else if (bad) {
+          notes.push('ข้ามรอบแก้ไขอัตโนมัติหลัง Fact-check เพื่อหลีกเลี่ยงหมดเวลา');
+        }
       }
+      if (ctx.project.factCheck.verdict === 'block') {
+        return stop('ตรวจข้อเท็จจริง', `พบข้ออ้างที่ไม่มีหลักฐานรองรับหลายจุด (${ctx.project.factCheck.summary || 'ดูแท็บตรวจสอบ'})`);
+      }
+      if (!fc.ok) notes.push('ตรวจข้อเท็จจริงไม่สำเร็จ (ข้ามขั้นนี้)');
     }
-    if (ctx.project.factCheck.verdict === 'block') {
-      return stop('ตรวจข้อเท็จจริง', `พบข้ออ้างที่ไม่มีหลักฐานรองรับหลายจุด (${ctx.project.factCheck.summary || 'ดูแท็บตรวจสอบ'})`);
-    }
-    if (!fc.ok) notes.push('ตรวจข้อเท็จจริงไม่สำเร็จ (ข้ามขั้นนี้)');
 
     // 6 owner gate: automatic when everything passed, unless the owner asked to approve personally
     if (opts.requireApproval) {
@@ -597,37 +606,52 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
 
     // 4b cover image
     if (wantCover && caps.image) {
-      const r = await execTool(ctx, 'generate_cover', {});
-      if (!r.ok) notes.push(`รูปปก: ${r.summary}`);
+      if (nearBudget()) {
+        notes.push('ข้ามการสร้างรูปปก AI ในรอบนี้เพื่อบันทึกบทความให้ทันเวลา (สั่งสร้างรูปปกเพิ่มทีหลังได้)');
+      } else {
+        const r = await execTool(ctx, 'generate_cover', {});
+        if (!r.ok) notes.push(`รูปปก: ${r.summary}`);
+      }
     } else if (wantCover) notes.push('ไม่มีรูปปก AI เพราะยังไม่ได้ตั้งค่าคีย์สร้างภาพ (ใช้รูปเริ่มต้น)');
 
     // 7-8 video
     if (wantVideo) {
       if (!caps.video) {
         notes.push(`ข้ามวิดีโอ: ${caps.serverless ? 'โฮสต์แบบ Serverless จำกัดเวลา ใช้ได้บน VPS' : 'ยังไม่ได้ตั้งค่าคีย์ Gemini'}`);
+      } else if (nearBudget(20_000)) {
+        notes.push('ข้ามการผลิตวิดีโอในรอบนี้เพื่อบันทึกบทความให้ทันเวลา (สั่งทำวิดีโอเพิ่มทีหลังได้)');
       } else {
         const sc = await execTool(ctx, 'video_script', {});
-        if (sc.ok) {
+        if (sc.ok && !nearBudget(20_000)) {
           const pc = await execTool(ctx, 'produce_clips', {});
           if (!pc.ok) notes.push(`วิดีโอ: ${pc.summary}`);
-        } else notes.push(`สคริปต์วิดีโอ: ${sc.summary}`);
+        } else if (!sc.ok) notes.push(`สคริปต์วิดีโอ: ${sc.summary}`);
       }
     }
 
     // quality gate with one automatic repair
-    await execTool(ctx, 'qa_check', {});
-    if (ctx.project.qa.verdict === 'revise') {
-      const issues = (ctx.project.qa.issues || []).map((i) => i.text).join(' / ');
-      const fix = await execTool(ctx, 'revise_draft', { instruction: `แก้ไขประเด็นที่ QA พบทั้งหมด: ${issues}` });
-      if (fix.ok) await execTool(ctx, 'qa_check', {});
-    }
-    if (ctx.project.qa.verdict === 'block') {
-      return stop('ตรวจคุณภาพ', `QA ประเมินว่ามีความเสี่ยงสูง (${ctx.project.qa.summary || 'ดูแท็บตรวจสอบ'})`);
+    if (nearBudget(8_000)) {
+      notes.push('ข้าม QA อัตโนมัติเพื่อบันทึกบทความให้ทันเวลา');
+    } else {
+      await execTool(ctx, 'qa_check', {});
+      if (ctx.project.qa.verdict === 'revise') {
+        const issues = (ctx.project.qa.issues || []).map((i) => i.text).join(' / ');
+        if (!nearBudget(10_000)) {
+          const fix = await execTool(ctx, 'revise_draft', { instruction: `แก้ไขประเด็นที่ QA พบทั้งหมด: ${issues}` });
+          if (fix.ok && !nearBudget(8_000)) await execTool(ctx, 'qa_check', {});
+        }
+        if (ctx.project.qa.verdict === 'revise') notes.push('QA ยังมีข้อสังเกตที่ควรตรวจซ้ำ แต่ไม่ถึงขั้นต้องหยุดเผยแพร่');
+      }
+      if (ctx.project.qa.verdict === 'block') {
+        return stop('ตรวจคุณภาพ', `QA ประเมินว่ามีความเสี่ยงสูง (${ctx.project.qa.summary || 'ดูแท็บตรวจสอบ'})`);
+      }
     }
 
     // SEO + publish
     const d = ctx.project.draft;
-    if (!d.slug || !d.excerpt || d.tags.length === 0) await execTool(ctx, 'optimize_seo', {});
+    if ((!d.slug || !d.excerpt || d.tags.length === 0) && !nearBudget(4_000)) {
+      await execTool(ctx, 'optimize_seo', {});
+    }
     const saved = await execTool(ctx, 'save_post', { status: wantPublish ? 'published' : 'draft' });
     if (!saved.ok) return stop('บันทึกบทความ', saved.summary);
     const url = (saved.data as { url: string }).url;

@@ -311,6 +311,10 @@ export const AgentWorkspace: React.FC<Props> = ({
           })
         : await api.sendWorkspaceMessage(id, message);
       applySnapshot(snap);
+      if (!snap.running) {
+        void loadList();
+        void onRefreshAll();
+      }
       setMobileView('chat');
     } catch (e) {
       setError((e as Error).message);
@@ -346,6 +350,10 @@ export const AgentWorkspace: React.FC<Props> = ({
         force: forcePublish,
       });
       applySnapshot(snap);
+      if (!snap.running) {
+        void loadList();
+        void onRefreshAll();
+      }
       setPublishOpen(false);
       setForcePublish(false);
       setMobileView('chat');
@@ -443,7 +451,7 @@ export const AgentWorkspace: React.FC<Props> = ({
 
   // ---------------------------------------------------------------- render
   return (
-    <div className="flex h-[calc(100vh-8.5rem)] min-h-[34rem] flex-col gap-3">
+    <div className="flex h-[calc(100dvh-10.5rem)] lg:h-[calc(100vh-8.5rem)] min-h-[26rem] flex-col gap-3">
       <input ref={fileRef} type="file" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
 
       {caps && !caps.llm && (
