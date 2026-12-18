@@ -162,6 +162,12 @@ export const FlowAndChatStudio: React.FC<Props> = ({
         merged.push(m);
       }
     }
+    if (liveModels?.providers.openai?.connected && !seen.has('openai-ffmpeg-motion')) {
+      merged.push({
+        id: 'openai-ffmpeg-motion',
+        label: 'OpenAI Visual Motion + FFmpeg (HD MP4)',
+      });
+    }
     return merged;
   }, [liveModels]);
 

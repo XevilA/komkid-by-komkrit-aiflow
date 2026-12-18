@@ -18,6 +18,7 @@ import {
   generateRealVideo,
   generateRealAudio,
   getSettingValue,
+  isLocalFfmpegAvailable,
   stitchFlowScenesWithFfmpeg,
   UPLOADS_ROOT,
 } from './mediaEngine.ts';
@@ -67,7 +68,7 @@ export function getCapabilities(): Capabilities {
   return {
     llm: configuredProviderSet().size > 0,
     image: gemini || openai,
-    video: (gemini || vertex) && !IS_SERVERLESS,
+    video: (gemini || vertex || (openai && isLocalFfmpegAvailable())) && !IS_SERVERLESS,
     audio: gemini || openai || eleven,
     webSearch: gemini,
     channels,
@@ -531,7 +532,7 @@ ${BRAND_RULES}
           ok: false,
           summary: ctx.caps.serverless
             ? 'สร้างวิดีโอไม่ได้บนโฮสต์แบบ Serverless (จำกัดเวลา 60 วินาที) กรุณาใช้เซิร์ฟเวอร์ VPS'
-            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key หรือ Vertex)',
+            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key, Vertex หรือ OpenAI API Key บนเซิร์ฟเวอร์ที่มี FFmpeg)',
         };
       }
       const d = ctx.project.draft;
@@ -888,7 +889,7 @@ ${BRAND_RULES}
           ok: false,
           summary: ctx.caps.serverless
             ? 'ผลิตวิดีโอไม่ได้บนโฮสต์แบบ Serverless (จำกัดเวลา 60 วินาที) กรุณาใช้เซิร์ฟเวอร์ VPS'
-            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key หรือ Vertex)',
+            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key, Vertex หรือ OpenAI API Key บนเซิร์ฟเวอร์ที่มี FFmpeg)',
         };
       }
       const made: { url: string; assetId: number | null; caption: string }[] = [];

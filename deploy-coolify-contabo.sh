@@ -299,13 +299,17 @@ run_direct_ssh_deploy() {
     APP_PORT=${app_port} docker compose up -d --build --remove-orphans
   "
 
-  echo -e "${CYAN}💾 Step 4/4: Syncing Local Backend Database (data/komkrit.db) & Media Uploads into Coolify Persistent Volumes...${RESET}"
+  echo -e "${CYAN}💾 Step 4/4: Checking Coolify Persistent Database & Media Volumes (Never Overwrites Existing Prod DB)...${RESET}"
   if [[ -f "data/komkrit.db" ]]; then
-    scp -i "${COOLIFY_KEY_PATH}" -P "${ssh_port}" "data/komkrit.db" "${ssh_user}@${vps_ip}:/tmp/komkrit_seed.db"
-    ssh -i "${COOLIFY_KEY_PATH}" -p "${ssh_port}" "${ssh_user}@${vps_ip}" "
-      docker cp /tmp/komkrit_seed.db komkid-aiflow-app:/app/data/komkrit.db
-      rm -f /tmp/komkrit_seed.db
-    "
+    if ! ssh -i "${COOLIFY_KEY_PATH}" -p "${ssh_port}" "${ssh_user}@${vps_ip}" "docker exec komkid-aiflow-app test -s /app/data/komkrit.db"; then
+      scp -i "${COOLIFY_KEY_PATH}" -P "${ssh_port}" "data/komkrit.db" "${ssh_user}@${vps_ip}:/tmp/komkrit_seed.db"
+      ssh -i "${COOLIFY_KEY_PATH}" -p "${ssh_port}" "${ssh_user}@${vps_ip}" "
+        docker cp /tmp/komkrit_seed.db komkid-aiflow-app:/app/data/komkrit.db
+        rm -f /tmp/komkrit_seed.db
+      "
+    else
+      echo -e "${GREEN}✔ Existing production /app/data/komkrit.db preserved (all articles, keys & media intact).${RESET}"
+    fi
   fi
   if [[ -d "uploads" ]]; then
     COPYFILE_DISABLE=1 tar -czf - uploads | ssh -i "${COOLIFY_KEY_PATH}" -p "${ssh_port}" "${ssh_user}@${vps_ip}" "

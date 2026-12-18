@@ -1114,7 +1114,7 @@ export const PublicWebsite: React.FC<Props> = ({
         {activeTab === 'courses' && (
           <div className="space-y-6">
             <div className="rounded-lg p-6 sm:p-8 text-white bg-slate-900">
-              <span className="rounded bg-slate-900 px-3 py-1 text-xs font-extrabold text-[#0b1f3a]">
+              <span className="rounded bg-white/95 px-3 py-1 text-xs font-extrabold text-[#0b1f3a]">
                 COURSES & WORKSHOPS
               </span>
               <h2 className="mt-3 text-2xl sm:text-3xl font-extrabold">

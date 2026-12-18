@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
 import { db, IS_SERVERLESS } from './db.ts';
@@ -14,6 +14,19 @@ import { SECRET_SETTING_KEYS, decryptSecretValue } from './secretVault.ts';
 import { runWithFailover } from './aiRouter.ts';
 
 const execFileAsync = promisify(execFile);
+
+let cachedLocalFfmpeg: boolean | null = null;
+export function isLocalFfmpegAvailable(): boolean {
+  if (IS_SERVERLESS || process.env.DISABLE_LOCAL_FFMPEG_VIDEO === '1') return false;
+  if (cachedLocalFfmpeg !== null) return cachedLocalFfmpeg;
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 3000 });
+    cachedLocalFfmpeg = true;
+  } catch {
+    cachedLocalFfmpeg = false;
+  }
+  return cachedLocalFfmpeg;
+}
 
 export const UPLOADS_ROOT = IS_SERVERLESS
   ? '/tmp/komkrit-uploads'
@@ -530,10 +543,113 @@ export async function generateRealVideo(params: {
   const geminiKey =
     getSettingValue('gemini_api_key', 'GEMINI_API_KEY') ||
     getSettingValue('gemini_api_key', 'GOOGLE_API_KEY');
+  const openaiKey = getSettingValue('openai_api_key', 'OPENAI_API_KEY');
+
+  const aspectRatio = params.aspectRatio || '16:9';
+  const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
+
+  // Real OpenAI Visual Motion Video Pipeline (OpenAI AI Image + FFmpeg Ken Burns HD MP4)
+  // Used automatically when OpenAI is configured on VPS with FFmpeg (or explicitly requested).
+  const wantOpenAiMotion =
+    params.engine === 'openai-ffmpeg-motion' ||
+    (!geminiKey && (!projectId || !accessToken) && Boolean(openaiKey));
+
+  if (wantOpenAiMotion) {
+    if (!openaiKey) {
+      throw new Error(
+        'ยังไม่ได้ใส่ OpenAI API Key สำหรับสร้างวิดีโอจริง — กรุณาตั้งค่าคีย์ในเมนู "ตั้งค่าระบบ"'
+      );
+    }
+    if (!isLocalFfmpegAvailable()) {
+      throw new Error(
+        'โฮสต์ปัจจุบันไม่มี FFmpeg สำหรับเรนเดอร์วิดีโอ MP4 (รองรับเต็มรูปแบบบนเซิร์ฟเวอร์ VPS / Coolify)'
+      );
+    }
+
+    let sourceImgPath = await resolveLocalAssetPath(params.firstFrameUrl);
+    let imageModelUsed = 'existing-frame';
+    if (!sourceImgPath || !fs.existsSync(sourceImgPath)) {
+      const imgAsset = await generateRealImage({
+        provider: 'openai',
+        prompt,
+        aspectRatio,
+        workflowId: params.workflowId ?? null,
+        thaiSummary: params.thaiSummary,
+        reviewStatus: params.reviewStatus || 'approved',
+      });
+      sourceImgPath = await resolveLocalAssetPath(imgAsset.fileUrl);
+      imageModelUsed = imgAsset.model || 'openai-image';
+    }
+    if (!sourceImgPath || !fs.existsSync(sourceImgPath)) {
+      throw new Error('ไม่สามารถเตรียมภาพตั้งต้นสำหรับเรนเดอร์วิดีโอได้');
+    }
+
+    const isPortrait = aspectRatio === '9:16';
+    const outW = isPortrait ? 720 : 1280;
+    const outH = isPortrait ? 1280 : 720;
+    const fps = 25;
+    const totalFrames = durationSec * fps;
+    const filename = `openai-motion-${Date.now()}-${Math.round(Math.random() * 1e4)}.mp4`;
+    const outAbsPath = path.join(VIDEOS_DIR, filename);
+
+    // Smooth cinematic Ken Burns slow zoom + subtle drift at 25fps H.264 with silent stereo track
+    const zoompanFilter =
+      `scale=${outW * 2}:${outH * 2}:force_original_aspect_ratio=increase,` +
+      `crop=${outW * 2}:${outH * 2},` +
+      `zoompan=z='min(zoom+0.0007,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${outW}x${outH}:fps=${fps},` +
+      `format=yuv420p`;
+
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-loop',
+        '1',
+        '-i',
+        sourceImgPath,
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=channel_layout=stereo:sample_rate=44100',
+        '-t',
+        String(durationSec),
+        '-vf',
+        zoompanFilter,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'fast',
+        '-crf',
+        '22',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        '-shortest',
+        outAbsPath,
+      ],
+      { timeout: 120_000 }
+    );
+
+    return await recordMediaAsset({
+      mediaType: 'video',
+      provider: 'openai-ffmpeg-motion',
+      model: `${imageModelUsed}+ffmpeg`,
+      prompt,
+      fileUrl: `/uploads/videos/${filename}`,
+      mimeType: 'video/mp4',
+      aspectRatio,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus,
+    });
+  }
 
   if (!geminiKey && (!projectId || !accessToken)) {
     throw new Error(
-      'ยังไม่ได้ใส่คีย์สำหรับสร้างวิดีโอจริง — กรุณาไปที่ปุ่ม "เชื่อมต่อคีย์ AI" เพื่อใส่ GEMINI_API_KEY (ดึงโมเดลวิดีโอล่าสุดอัตโนมัติ) หรือใส่ GCP Project ID + Vertex Token ครับ'
+      'ยังไม่ได้ใส่คีย์สำหรับสร้างวิดีโอจริง — กรุณาไปที่ปุ่ม "เชื่อมต่อคีย์ AI" เพื่อใส่ GEMINI_API_KEY หรือ OPENAI_API_KEY ครับ'
     );
   }
 
@@ -560,9 +676,7 @@ export async function generateRealVideo(params: {
   const isLongRunningVeo =
     geminiMethods.includes('predictLongRunning') || /^veo/i.test(engine);
 
-  const aspectRatio = params.aspectRatio || '16:9';
   const resolution = params.resolution || '720p';
-  const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
 
   // --------------------------------------------------------------------------
   // ROUTE A: Google Veo / predictLongRunning (Supports BOTH Gemini API Key AND Vertex AI!)
@@ -1146,6 +1260,8 @@ export async function stitchFlowScenesWithFfmpeg(params: {
         'copy',
         '-c:a',
         'aac',
+        '-movflags',
+        '+faststart',
         '-shortest',
         finalOutPath,
       ]);
@@ -1160,6 +1276,8 @@ export async function stitchFlowScenesWithFfmpeg(params: {
         concatListPath,
         '-c',
         'copy',
+        '-movflags',
+        '+faststart',
         finalOutPath,
       ]);
     }

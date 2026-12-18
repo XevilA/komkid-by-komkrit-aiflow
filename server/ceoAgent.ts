@@ -556,7 +556,7 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
     // The CEO announces the plan, honestly including what this system cannot do right now.
     const plan: string[] = ['ค้นคว้า', 'เขียนบทความ', 'ตรวจข้อเท็จจริง'];
     if (wantCover) plan.push(caps.image ? 'ทำรูปปก' : 'รูปปก (ข้าม: ยังไม่มีคีย์สร้างภาพ)');
-    if (wantVideo) plan.push(caps.video ? 'สคริปต์และผลิตคลิป' : `วิดีโอ (ข้าม: ${caps.serverless ? 'โฮสต์ Serverless ไม่รองรับ' : 'ยังไม่มีคีย์ Gemini'})`);
+    if (wantVideo) plan.push(caps.video ? 'สคริปต์และผลิตคลิป' : `วิดีโอ (ข้าม: ${caps.serverless ? 'โฮสต์ Serverless ไม่รองรับ' : 'ยังไม่มีคีย์สร้างวิดีโอ'})`);
     plan.push('ตรวจคุณภาพ', 'เตรียม SEO', wantPublish ? 'เผยแพร่' : 'บันทึกฉบับร่าง');
     say(`รับงานแล้ว ทีมจะทำให้ครบโดยอัตโนมัติ: ${plan.join(' → ')}`);
 
@@ -617,7 +617,7 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
     // 7-8 video
     if (wantVideo) {
       if (!caps.video) {
-        notes.push(`ข้ามวิดีโอ: ${caps.serverless ? 'โฮสต์แบบ Serverless จำกัดเวลา ใช้ได้บน VPS' : 'ยังไม่ได้ตั้งค่าคีย์ Gemini'}`);
+        notes.push(`ข้ามวิดีโอ: ${caps.serverless ? 'โฮสต์แบบ Serverless จำกัดเวลา ใช้ได้บน VPS' : 'ยังไม่มีคีย์สร้างวิดีโอ'}`);
       } else if (nearBudget(20_000)) {
         notes.push('ข้ามการผลิตวิดีโอในรอบนี้เพื่อบันทึกบทความให้ทันเวลา (สั่งทำวิดีโอเพิ่มทีหลังได้)');
       } else {

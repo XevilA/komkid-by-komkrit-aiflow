@@ -490,7 +490,7 @@ export async function fetchOpenAiLiveCatalog(
         ttsModels.push(option);
       } else if (
         /^(gpt-|o[1-9]|chatgpt-)/i.test(id) &&
-        !/(realtime|audio|transcribe|diarize|whisper|embedding|moderation|instruct|babbage|davinci|codex|computer-use|search|deep-research)/i.test(
+        !/(realtime|audio|transcribe|diarize|whisper|embedding|moderation|instruct|babbage|davinci|codex|computer-use|search|deep-research|healthcare|^gpt-live)/i.test(
           id
         )
       ) {

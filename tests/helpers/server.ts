@@ -44,6 +44,7 @@ export async function startTestServer(
         FAKE_LOG: logFile,
         DEEPSEEK_API_KEY: 'sk-test-deepseek-000000',
         OPENAI_API_KEY: 'sk-test-openai-000000',
+        DISABLE_LOCAL_FFMPEG_VIDEO: '1',
       }
     : {};
   const child: ChildProcess = spawn(

@@ -1019,7 +1019,7 @@ import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
 // server/mediaEngine.ts
 import fs3 from "node:fs";
 import path3 from "node:path";
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile2, execFileSync } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 import { GoogleGenAI } from "@google/genai";
 
@@ -1591,7 +1591,7 @@ async function fetchOpenAiLiveCatalog(apiKeyOverride, forceRefresh = false) {
         imageModels.push(option);
       } else if (/(^tts-|tts$|-tts)/i.test(id)) {
         ttsModels.push(option);
-      } else if (/^(gpt-|o[1-9]|chatgpt-)/i.test(id) && !/(realtime|audio|transcribe|diarize|whisper|embedding|moderation|instruct|babbage|davinci|codex|computer-use|search|deep-research)/i.test(
+      } else if (/^(gpt-|o[1-9]|chatgpt-)/i.test(id) && !/(realtime|audio|transcribe|diarize|whisper|embedding|moderation|instruct|babbage|davinci|codex|computer-use|search|deep-research|healthcare|^gpt-live)/i.test(
         id
       )) {
         textModels.push(option);
@@ -2154,6 +2154,18 @@ async function runWithFailover(opts) {
 
 // server/mediaEngine.ts
 var execFileAsync2 = promisify2(execFile2);
+var cachedLocalFfmpeg = null;
+function isLocalFfmpegAvailable() {
+  if (IS_SERVERLESS || process.env.DISABLE_LOCAL_FFMPEG_VIDEO === "1") return false;
+  if (cachedLocalFfmpeg !== null) return cachedLocalFfmpeg;
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 3e3 });
+    cachedLocalFfmpeg = true;
+  } catch {
+    cachedLocalFfmpeg = false;
+  }
+  return cachedLocalFfmpeg;
+}
 var UPLOADS_ROOT = IS_SERVERLESS ? "/tmp/komkrit-uploads" : process.env.UPLOADS_DIR ? path3.resolve(process.env.UPLOADS_DIR) : path3.resolve(process.cwd(), "uploads");
 var IMAGES_DIR = path3.join(UPLOADS_ROOT, "images");
 var VIDEOS_DIR = path3.join(UPLOADS_ROOT, "videos");
@@ -2545,9 +2557,95 @@ async function generateRealVideo(params) {
   const location = getSettingValue("vertex_location", "GOOGLE_CLOUD_LOCATION") || "us-central1";
   const accessToken = projectId ? await getVertexAccessToken() : "";
   const geminiKey = getSettingValue("gemini_api_key", "GEMINI_API_KEY") || getSettingValue("gemini_api_key", "GOOGLE_API_KEY");
+  const openaiKey = getSettingValue("openai_api_key", "OPENAI_API_KEY");
+  const aspectRatio = params.aspectRatio || "16:9";
+  const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
+  const wantOpenAiMotion = params.engine === "openai-ffmpeg-motion" || !geminiKey && (!projectId || !accessToken) && Boolean(openaiKey);
+  if (wantOpenAiMotion) {
+    if (!openaiKey) {
+      throw new Error(
+        '\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E43\u0E2A\u0E48 OpenAI API Key \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E08\u0E23\u0E34\u0E07 \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E43\u0E19\u0E40\u0E21\u0E19\u0E39 "\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E23\u0E30\u0E1A\u0E1A"'
+      );
+    }
+    if (!isLocalFfmpegAvailable()) {
+      throw new Error(
+        "\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19\u0E44\u0E21\u0E48\u0E21\u0E35 FFmpeg \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E23\u0E19\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D MP4 (\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E40\u0E15\u0E47\u0E21\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E1A\u0E19\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C VPS / Coolify)"
+      );
+    }
+    let sourceImgPath = await resolveLocalAssetPath(params.firstFrameUrl);
+    let imageModelUsed = "existing-frame";
+    if (!sourceImgPath || !fs3.existsSync(sourceImgPath)) {
+      const imgAsset = await generateRealImage({
+        provider: "openai",
+        prompt,
+        aspectRatio,
+        workflowId: params.workflowId ?? null,
+        thaiSummary: params.thaiSummary,
+        reviewStatus: params.reviewStatus || "approved"
+      });
+      sourceImgPath = await resolveLocalAssetPath(imgAsset.fileUrl);
+      imageModelUsed = imgAsset.model || "openai-image";
+    }
+    if (!sourceImgPath || !fs3.existsSync(sourceImgPath)) {
+      throw new Error("\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E15\u0E23\u0E35\u0E22\u0E21\u0E20\u0E32\u0E1E\u0E15\u0E31\u0E49\u0E07\u0E15\u0E49\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E23\u0E19\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E14\u0E49");
+    }
+    const isPortrait = aspectRatio === "9:16";
+    const outW = isPortrait ? 720 : 1280;
+    const outH = isPortrait ? 1280 : 720;
+    const fps = 25;
+    const totalFrames = durationSec * fps;
+    const filename2 = `openai-motion-${Date.now()}-${Math.round(Math.random() * 1e4)}.mp4`;
+    const outAbsPath2 = path3.join(VIDEOS_DIR, filename2);
+    const zoompanFilter = `scale=${outW * 2}:${outH * 2}:force_original_aspect_ratio=increase,crop=${outW * 2}:${outH * 2},zoompan=z='min(zoom+0.0007,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${outW}x${outH}:fps=${fps},format=yuv420p`;
+    await execFileAsync2(
+      "ffmpeg",
+      [
+        "-y",
+        "-loop",
+        "1",
+        "-i",
+        sourceImgPath,
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=channel_layout=stereo:sample_rate=44100",
+        "-t",
+        String(durationSec),
+        "-vf",
+        zoompanFilter,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "22",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        "-shortest",
+        outAbsPath2
+      ],
+      { timeout: 12e4 }
+    );
+    return await recordMediaAsset({
+      mediaType: "video",
+      provider: "openai-ffmpeg-motion",
+      model: `${imageModelUsed}+ffmpeg`,
+      prompt,
+      fileUrl: `/uploads/videos/${filename2}`,
+      mimeType: "video/mp4",
+      aspectRatio,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus
+    });
+  }
   if (!geminiKey && (!projectId || !accessToken)) {
     throw new Error(
-      '\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E43\u0E2A\u0E48\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E08\u0E23\u0E34\u0E07 \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E44\u0E1B\u0E17\u0E35\u0E48\u0E1B\u0E38\u0E48\u0E21 "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E04\u0E35\u0E22\u0E4C AI" \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E2A\u0E48 GEMINI_API_KEY (\u0E14\u0E36\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34) \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E2A\u0E48 GCP Project ID + Vertex Token \u0E04\u0E23\u0E31\u0E1A'
+      '\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E43\u0E2A\u0E48\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E08\u0E23\u0E34\u0E07 \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E44\u0E1B\u0E17\u0E35\u0E48\u0E1B\u0E38\u0E48\u0E21 "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E04\u0E35\u0E22\u0E4C AI" \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E2A\u0E48 GEMINI_API_KEY \u0E2B\u0E23\u0E37\u0E2D OPENAI_API_KEY \u0E04\u0E23\u0E31\u0E1A'
     );
   }
   const requestedEngine = params.engine?.trim() || getSettingValue("gemini_video_model") || getSettingValue("vertex_veo_model");
@@ -2564,9 +2662,7 @@ async function generateRealVideo(params) {
   });
   const geminiMethods = geminiKey ? await getGeminiModelMethods(geminiKey, engine) : [];
   const isLongRunningVeo = geminiMethods.includes("predictLongRunning") || /^veo/i.test(engine);
-  const aspectRatio = params.aspectRatio || "16:9";
   const resolution = params.resolution || "720p";
-  const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
   if (isLongRunningVeo) {
     const geminiKeyForVeo = geminiKey;
     if ((!projectId || !accessToken) && geminiKeyForVeo) {
@@ -3064,6 +3160,8 @@ async function stitchFlowScenesWithFfmpeg(params) {
         "copy",
         "-c:a",
         "aac",
+        "-movflags",
+        "+faststart",
         "-shortest",
         finalOutPath
       ]);
@@ -3078,6 +3176,8 @@ async function stitchFlowScenesWithFfmpeg(params) {
         concatListPath,
         "-c",
         "copy",
+        "-movflags",
+        "+faststart",
         finalOutPath
       ]);
     }
@@ -6427,7 +6527,7 @@ function getCapabilities() {
   return {
     llm: configuredProviderSet().size > 0,
     image: gemini || openai,
-    video: (gemini || vertex) && !IS_SERVERLESS,
+    video: (gemini || vertex || openai && isLocalFfmpegAvailable()) && !IS_SERVERLESS,
     audio: gemini || openai || eleven,
     webSearch: gemini,
     channels,
@@ -6807,7 +6907,7 @@ ${line}`;
       if (!ctx.caps.video) {
         return {
           ok: false,
-          summary: ctx.caps.serverless ? "\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E19\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless (\u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 60 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35) \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E0A\u0E49\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E15\u0E49\u0E2D\u0E07\u0E21\u0E35 Gemini API Key \u0E2B\u0E23\u0E37\u0E2D Vertex)"
+          summary: ctx.caps.serverless ? "\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E19\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless (\u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 60 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35) \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E0A\u0E49\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E15\u0E49\u0E2D\u0E07\u0E21\u0E35 Gemini API Key, Vertex \u0E2B\u0E23\u0E37\u0E2D OpenAI API Key \u0E1A\u0E19\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35 FFmpeg)"
         };
       }
       const d = ctx.project.draft;
@@ -7151,7 +7251,7 @@ ${JSON.stringify({ title: d.title, excerpt: d.excerpt, content: d.content.slice(
       if (!ctx.caps.video) {
         return {
           ok: false,
-          summary: ctx.caps.serverless ? "\u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E19\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless (\u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 60 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35) \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E0A\u0E49\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E15\u0E49\u0E2D\u0E07\u0E21\u0E35 Gemini API Key \u0E2B\u0E23\u0E37\u0E2D Vertex)"
+          summary: ctx.caps.serverless ? "\u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E19\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless (\u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 60 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35) \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E0A\u0E49\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E15\u0E49\u0E2D\u0E07\u0E21\u0E35 Gemini API Key, Vertex \u0E2B\u0E23\u0E37\u0E2D OpenAI API Key \u0E1A\u0E19\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35 FFmpeg)"
         };
       }
       const made = [];
@@ -7774,7 +7874,7 @@ async function runAutopilot(opts) {
     };
     const plan = ["\u0E04\u0E49\u0E19\u0E04\u0E27\u0E49\u0E32", "\u0E40\u0E02\u0E35\u0E22\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21", "\u0E15\u0E23\u0E27\u0E08\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07"];
     if (wantCover) plan.push(caps.image ? "\u0E17\u0E33\u0E23\u0E39\u0E1B\u0E1B\u0E01" : "\u0E23\u0E39\u0E1B\u0E1B\u0E01 (\u0E02\u0E49\u0E32\u0E21: \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E20\u0E32\u0E1E)");
-    if (wantVideo) plan.push(caps.video ? "\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E41\u0E25\u0E30\u0E1C\u0E25\u0E34\u0E15\u0E04\u0E25\u0E34\u0E1B" : `\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E02\u0E49\u0E32\u0E21: ${caps.serverless ? "\u0E42\u0E2E\u0E2A\u0E15\u0E4C Serverless \u0E44\u0E21\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E04\u0E35\u0E22\u0E4C Gemini"})`);
+    if (wantVideo) plan.push(caps.video ? "\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E41\u0E25\u0E30\u0E1C\u0E25\u0E34\u0E15\u0E04\u0E25\u0E34\u0E1B" : `\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (\u0E02\u0E49\u0E32\u0E21: ${caps.serverless ? "\u0E42\u0E2E\u0E2A\u0E15\u0E4C Serverless \u0E44\u0E21\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D"})`);
     plan.push("\u0E15\u0E23\u0E27\u0E08\u0E04\u0E38\u0E13\u0E20\u0E32\u0E1E", "\u0E40\u0E15\u0E23\u0E35\u0E22\u0E21 SEO", wantPublish ? "\u0E40\u0E1C\u0E22\u0E41\u0E1E\u0E23\u0E48" : "\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E09\u0E1A\u0E31\u0E1A\u0E23\u0E48\u0E32\u0E07");
     say(`\u0E23\u0E31\u0E1A\u0E07\u0E32\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E17\u0E35\u0E21\u0E08\u0E30\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E42\u0E14\u0E22\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34: ${plan.join(" \u2192 ")}`);
     const stop = (at, why) => {
@@ -7824,7 +7924,7 @@ async function runAutopilot(opts) {
     } else if (wantCover) notes.push("\u0E44\u0E21\u0E48\u0E21\u0E35\u0E23\u0E39\u0E1B\u0E1B\u0E01 AI \u0E40\u0E1E\u0E23\u0E32\u0E30\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E20\u0E32\u0E1E (\u0E43\u0E0A\u0E49\u0E23\u0E39\u0E1B\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19)");
     if (wantVideo) {
       if (!caps.video) {
-        notes.push(`\u0E02\u0E49\u0E32\u0E21\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${caps.serverless ? "\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless \u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 \u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E1A\u0E19 VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C Gemini"}`);
+        notes.push(`\u0E02\u0E49\u0E32\u0E21\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${caps.serverless ? "\u0E42\u0E2E\u0E2A\u0E15\u0E4C\u0E41\u0E1A\u0E1A Serverless \u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E27\u0E25\u0E32 \u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E1A\u0E19 VPS" : "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D"}`);
       } else if (nearBudget(2e4)) {
         notes.push("\u0E02\u0E49\u0E32\u0E21\u0E01\u0E32\u0E23\u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E43\u0E19\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E17\u0E31\u0E19\u0E40\u0E27\u0E25\u0E32 (\u0E2A\u0E31\u0E48\u0E07\u0E17\u0E33\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E17\u0E35\u0E2B\u0E25\u0E31\u0E07\u0E44\u0E14\u0E49)");
       } else {
