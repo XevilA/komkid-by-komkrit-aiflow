@@ -1073,11 +1073,15 @@ export const AudienceAndSettingsHub: React.FC<{
       const cat = await api.getHeyGenCatalog(candidateKey);
       if (cat.connected) {
         setHeygenCatalog({ avatars: cat.avatars, voices: cat.voices });
+        const balText =
+          typeof (cat as any).balanceUsd === 'number'
+            ? ` • ยอดคงเหลือ $${(cat as any).balanceUsd.toFixed(2)} USD`
+            : '';
         setTestResults((prev) => ({
           ...prev,
           heygen: {
             ok: true,
-            text: `เชื่อมต่อ HeyGen สำเร็จ: พบ Avatar ${cat.avatars.length} ตัว และเสียง ${cat.voices.length} เสียง`,
+            text: `เชื่อมต่อ HeyGen v3 สำเร็จ: พบ Avatar ${cat.avatars.length} ตัว และเสียง ${cat.voices.length} เสียง${balText}`,
           },
         }));
       } else {

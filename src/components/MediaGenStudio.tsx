@@ -111,9 +111,17 @@ export const MediaGenStudio: React.FC<Props> = ({
       if (st && !st.hasGeminiKey && st.hasOpenaiKey) {
         setImgProvider('openai');
       }
+      const merged: LiveModelOption[] = [];
+      const seen = new Set<string>();
+      if (st?.hasHeygenKey) {
+        seen.add('heygen');
+        merged.push({
+          id: 'heygen',
+          label: 'HeyGen Talking Avatar (พี่คมกฤชพูดจริง HD MP4)',
+        });
+        setVidEngine((prev) => prev || 'heygen');
+      }
       if (lm) {
-        const merged: LiveModelOption[] = [];
-        const seen = new Set<string>();
         for (const m of [
           ...(lm.providers?.gemini?.videoModels || []),
           ...(lm.providers?.vertex_veo?.videoModels || []),
@@ -123,8 +131,15 @@ export const MediaGenStudio: React.FC<Props> = ({
             merged.push(m);
           }
         }
-        setLiveVideoModels(merged);
+        if (lm.providers?.openai?.connected && !seen.has('openai-ffmpeg-motion')) {
+          seen.add('openai-ffmpeg-motion');
+          merged.push({
+            id: 'openai-ffmpeg-motion',
+            label: 'OpenAI Visual Motion + FFmpeg (HD MP4)',
+          });
+        }
       }
+      setLiveVideoModels(merged);
     } catch {
       // ignore
     }
@@ -863,13 +878,19 @@ export const MediaGenStudio: React.FC<Props> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                คำสั่งสร้างวิดีโอฉบับสมบูรณ์ (Full Video Prompt)
+                {vidEngine === 'heygen'
+                  ? 'บทพูดภาษาไทยสำหรับ HeyGen Avatar (พี่คมกฤชพูดจริง + ลิปซิงค์)'
+                  : 'คำสั่งสร้างวิดีโอฉบับสมบูรณ์ (Full Video Prompt)'}
               </label>
               <textarea
                 rows={4}
                 value={vidFullPrompt}
                 onChange={(e) => setVidFullPrompt(e.target.value)}
-                placeholder="Video Prompt จากขั้นตอนที่ 1 จะแสดงที่นี่ หรือสามารถพิมพ์คำสั่งโดยตรงได้"
+                placeholder={
+                  vidEngine === 'heygen'
+                    ? 'พิมพ์บทพูดภาษาไทยที่ต้องการให้ Avatar พี่คมกฤชพูดจริง เช่น สวัสดีครับ ยินดีต้อนรับสู่คมคิด by KOMKRIT...'
+                    : 'Video Prompt จากขั้นตอนที่ 1 จะแสดงที่นี่ หรือสามารถพิมพ์คำสั่งโดยตรงได้'
+                }
                 className="w-full rounded-md border border-slate-300 p-3 text-xs sm:text-sm text-slate-900 focus:border-brand-700 focus:outline-none"
               />
             </div>

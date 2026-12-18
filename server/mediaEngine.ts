@@ -471,12 +471,15 @@ async function generateRealImageOnce(params: {
 }
 
 // ============================================================================
-// 2A. REAL HEYGEN TALKING AVATAR API v2 (Komkrit Custom Avatar & Voices)
+// 2A. REAL HEYGEN TALKING AVATAR API v3 (Komkrit Custom Avatar & Voices)
 // ============================================================================
 export interface HeyGenAvatarItem {
   id: string;
   name: string;
-  type: 'avatar' | 'talking_photo';
+  type: 'digital_twin' | 'photo_avatar' | 'avatar' | 'talking_photo';
+  ownership?: 'private' | 'public';
+  orientation?: string;
+  defaultVoiceId?: string;
   previewImageUrl?: string;
   gender?: string;
 }
@@ -485,6 +488,7 @@ export interface HeyGenVoiceItem {
   id: string;
   name: string;
   language: string;
+  ownership?: 'private' | 'public';
   gender?: string;
 }
 
@@ -492,6 +496,8 @@ export interface HeyGenCatalog {
   connected: boolean;
   avatars: HeyGenAvatarItem[];
   voices: HeyGenVoiceItem[];
+  balanceUsd?: number | null;
+  accountName?: string;
   error?: string;
 }
 
@@ -501,74 +507,121 @@ export async function fetchHeyGenLiveCatalog(apiKeyOverride?: string): Promise<H
     return { connected: false, avatars: [], voices: [] };
   }
 
+  const headers = { 'X-Api-Key': apiKey, Accept: 'application/json' };
   try {
-    const [avResp, voResp] = await Promise.all([
-      fetch('https://api.heygen.com/v2/avatars', {
-        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+    // HeyGen API v3 (v2/avatars and v2/voices were retired with HTTP 410)
+    const [privAvResp, pubAvResp, privVoResp, pubVoResp, meResp] = await Promise.all([
+      fetch('https://api.heygen.com/v3/avatars/looks?ownership=private&limit=50', {
+        headers,
         signal: AbortSignal.timeout(15_000),
       }),
-      fetch('https://api.heygen.com/v2/voices', {
-        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+      fetch('https://api.heygen.com/v3/avatars/looks?ownership=public&limit=30', {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null),
+      fetch('https://api.heygen.com/v3/voices?type=private&limit=50', {
+        headers,
         signal: AbortSignal.timeout(15_000),
       }),
+      fetch('https://api.heygen.com/v3/voices?limit=80', {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null),
+      fetch('https://api.heygen.com/v3/users/me', {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => null),
     ]);
 
-    const avJson = (await avResp.json().catch(() => ({}))) as any;
-    if (!avResp.ok) {
+    const privAvJson = (await privAvResp.json().catch(() => ({}))) as any;
+    if (!privAvResp.ok) {
       return {
         connected: false,
         avatars: [],
         voices: [],
-        error: String(avJson?.error?.message || avJson?.message || `HeyGen API HTTP ${avResp.status}`),
+        error: String(
+          privAvJson?.error?.message || privAvJson?.message || `HeyGen API v3 HTTP ${privAvResp.status}`
+        ),
       };
     }
-    const voJson = (await voResp.json().catch(() => ({}))) as any;
+
+    const pubAvJson = pubAvResp && pubAvResp.ok ? ((await pubAvResp.json().catch(() => ({}))) as any) : {};
+    const privVoJson = privVoResp.ok ? ((await privVoResp.json().catch(() => ({}))) as any) : {};
+    const pubVoJson = pubVoResp && pubVoResp.ok ? ((await pubVoResp.json().catch(() => ({}))) as any) : {};
+    const meJson = meResp && meResp.ok ? ((await meResp.json().catch(() => ({}))) as any) : {};
 
     const avatars: HeyGenAvatarItem[] = [];
-    const talkingPhotos = Array.isArray(avJson?.data?.talking_photos) ? avJson.data.talking_photos : [];
-    for (const tp of talkingPhotos) {
-      if (!tp?.talking_photo_id) continue;
-      avatars.push({
-        id: `talking_photo:${String(tp.talking_photo_id)}`,
-        name: `${String(tp.talking_photo_name || tp.talking_photo_id)} (Talking Photo)`,
-        type: 'talking_photo',
-        previewImageUrl: tp.preview_image_url || undefined,
-      });
-    }
-    const videoAvatars = Array.isArray(avJson?.data?.avatars) ? avJson.data.avatars : [];
-    for (const av of videoAvatars) {
-      if (!av?.avatar_id) continue;
-      avatars.push({
-        id: String(av.avatar_id),
-        name: String(av.avatar_name || av.avatar_id),
-        type: 'avatar',
-        previewImageUrl: av.preview_image_url || undefined,
-        gender: av.gender || undefined,
-      });
-    }
+    const seenAv = new Set<string>();
+    const pushLooks = (list: any[], ownership: 'private' | 'public') => {
+      for (const lk of list) {
+        const id = String(lk?.id || lk?.look_id || lk?.avatar_id || '').trim();
+        if (!id || seenAv.has(id)) continue;
+        seenAv.add(id);
+        const rawType = String(lk?.avatar_type || 'avatar');
+        const orient = lk?.preferred_orientation ? String(lk.preferred_orientation) : '';
+        const badge =
+          ownership === 'private'
+            ? `[ส่วนตัว${orient ? ` • ${orient === 'landscape' ? '16:9' : '9:16'}` : ''}] `
+            : '';
+        avatars.push({
+          id,
+          name: `${badge}${String(lk?.name || id)}`,
+          type:
+            rawType === 'digital_twin' || rawType === 'photo_avatar'
+              ? (rawType as 'digital_twin' | 'photo_avatar')
+              : 'avatar',
+          ownership,
+          orientation: orient || undefined,
+          defaultVoiceId: lk?.default_voice_id ? String(lk.default_voice_id) : undefined,
+          previewImageUrl: lk?.preview_image_url || undefined,
+          gender: lk?.gender || undefined,
+        });
+      }
+    };
 
-    const rawVoices = Array.isArray(voJson?.data?.voices) ? voJson.data.voices : [];
-    const voices: HeyGenVoiceItem[] = rawVoices
-      .filter((v: any) => v?.voice_id)
-      .map((v: any) => ({
-        id: String(v.voice_id),
-        name: String(v.name || v.voice_id),
-        language: String(v.language || 'Unknown'),
-        gender: v.gender || undefined,
-      }));
-    // Prioritize Thai and Multilingual voices at the top
+    pushLooks(Array.isArray(privAvJson?.data) ? privAvJson.data : [], 'private');
+    pushLooks(Array.isArray(pubAvJson?.data) ? pubAvJson.data : [], 'public');
+
+    const voices: HeyGenVoiceItem[] = [];
+    const seenVo = new Set<string>();
+    const pushVoices = (list: any[], ownership: 'private' | 'public') => {
+      for (const v of list) {
+        const id = String(v?.voice_id || v?.id || '').trim();
+        if (!id || seenVo.has(id)) continue;
+        seenVo.add(id);
+        const lang = String(v?.language || 'Unknown');
+        voices.push({
+          id,
+          name: ownership === 'private' ? `[ส่วนตัว] ${String(v?.name || id)}` : String(v?.name || id),
+          language: lang,
+          ownership,
+          gender: v?.gender || undefined,
+        });
+      }
+    };
+
+    pushVoices(Array.isArray(privVoJson?.data) ? privVoJson.data : [], 'private');
+    pushVoices(Array.isArray(pubVoJson?.data) ? pubVoJson.data : [], 'public');
+
+    // Keep Private voices at the very top, then Thai, then Multilingual
     voices.sort((a, b) => {
+      const ownDiff = (b.ownership === 'private' ? 1 : 0) - (a.ownership === 'private' ? 1 : 0);
+      if (ownDiff !== 0) return ownDiff;
       const rank = (lang: string) => (/thai|^th\b/i.test(lang) ? 2 : /multi/i.test(lang) ? 1 : 0);
       return rank(b.language) - rank(a.language);
     });
 
-    return { connected: true, avatars, voices };
+    const balanceRaw = meJson?.data?.wallet?.remaining_balance;
+    const balanceUsd = typeof balanceRaw === 'number' ? balanceRaw : null;
+    const accountName = [meJson?.data?.first_name, meJson?.data?.last_name].filter(Boolean).join(' ').trim() || undefined;
+
+    return { connected: true, avatars, voices, balanceUsd, accountName };
   } catch (err) {
     return {
       connected: false,
       avatars: [],
       voices: [],
-      error: (err as Error).message || 'เชื่อมต่อ HeyGen API ไม่สำเร็จ',
+      error: (err as Error).message || 'เชื่อมต่อ HeyGen API v3 ไม่สำเร็จ',
     };
   }
 }
@@ -618,105 +671,132 @@ export async function generateHeyGenAvatarVideo(params: {
     throw new Error('กรุณาระบุบทพูดหรือไฟล์เสียงสำหรับให้ Avatar พูด');
   }
 
+  const aspectRatio = params.aspectRatio || '16:9';
   let avatarId = (params.avatarId || getSettingValue('heygen_avatar_id', 'HEYGEN_AVATAR_ID') || '').trim();
   let voiceId = (params.voiceId || getSettingValue('heygen_voice_id', 'HEYGEN_VOICE_ID') || '').trim();
 
-  // Auto-discover from live HeyGen account if avatar or voice is not explicitly pinned
+  // Strip legacy talking_photo: prefix from earlier v2 configs
+  if (avatarId.startsWith('talking_photo:')) {
+    avatarId = avatarId.slice('talking_photo:'.length);
+  }
+
+  // Auto-discover from live HeyGen v3 account if avatar or voice is not explicitly pinned
   if (!avatarId || (!voiceId && !params.audioFileUrl)) {
     const cat = await fetchHeyGenLiveCatalog(apiKey);
     if (!cat.connected) {
-      throw new Error(cat.error || 'ไม่สามารถดึงรายชื่อ Avatar จาก HeyGen API ได้');
+      throw new Error(cat.error || 'ไม่สามารถดึงรายชื่อ Avatar จาก HeyGen API v3 ได้');
     }
     if (!avatarId) {
       if (cat.avatars.length === 0) {
-        throw new Error('ไม่พบ Avatar ในบัญชี HeyGen ของคุณ กรุณาสร้าง Avatar หรือ Talking Photo ใน HeyGen ก่อน');
+        throw new Error('ไม่พบ Avatar ในบัญชี HeyGen ของคุณ กรุณาสร้าง Avatar ใน HeyGen ก่อน');
       }
-      avatarId = cat.avatars[0].id;
+      const wantOrient = aspectRatio === '9:16' ? 'portrait' : 'landscape';
+      const preferred =
+        cat.avatars.find((a) => a.ownership === 'private' && a.orientation === wantOrient) ||
+        cat.avatars.find((a) => a.ownership === 'private') ||
+        cat.avatars[0];
+      avatarId = preferred.id;
+      if (!voiceId && preferred.defaultVoiceId) {
+        voiceId = preferred.defaultVoiceId;
+      }
     }
     if (!voiceId && !params.audioFileUrl) {
-      if (cat.voices.length === 0) {
+      const matchedLook = cat.avatars.find((a) => a.id === avatarId);
+      if (matchedLook?.defaultVoiceId) {
+        voiceId = matchedLook.defaultVoiceId;
+      } else if (cat.voices.length > 0) {
+        voiceId = cat.voices[0].id;
+      } else {
         throw new Error('ไม่พบเสียงพากย์ในบัญชี HeyGen ของคุณ');
       }
-      voiceId = cat.voices[0].id;
     }
   }
 
-  const isTalkingPhoto = avatarId.startsWith('talking_photo:');
-  const cleanAvatarId = isTalkingPhoto ? avatarId.slice('talking_photo:'.length) : avatarId;
-  const character = isTalkingPhoto
-    ? { type: 'talking_photo', talking_photo_id: cleanAvatarId }
-    : { type: 'avatar', avatar_id: cleanAvatarId, avatar_style: 'normal' };
-
-  // Prefer external cloned/TTS audio asset (e.g. ElevenLabs / OpenAI voice) when provided
-  let voiceObj: Record<string, any>;
+  // Prefer external cloned/TTS audio asset (e.g. ElevenLabs) when provided
+  let uploadedAssetId: string | null = null;
+  let audioPublicUrl = '';
   if (params.audioFileUrl) {
     const localAudio = await resolveLocalAssetPath(params.audioFileUrl);
-    const uploadedAssetId =
-      localAudio && fs.existsSync(localAudio) ? await uploadAudioToHeyGen(localAudio, apiKey) : null;
-    if (uploadedAssetId) {
-      voiceObj = { type: 'audio', audio_asset_id: uploadedAssetId };
+    if (localAudio && fs.existsSync(localAudio)) {
+      uploadedAssetId = await uploadAudioToHeyGen(localAudio, apiKey);
     } else if (/^https:\/\//i.test(params.audioFileUrl)) {
-      voiceObj = { type: 'audio', audio_url: params.audioFileUrl };
-    } else {
-      voiceObj = {
-        type: 'text',
-        input_text: cleanScript.slice(0, 4800),
-        voice_id: voiceId,
-        speed: 1.0,
-      };
+      audioPublicUrl = params.audioFileUrl;
     }
-  } else {
-    voiceObj = {
-      type: 'text',
-      input_text: cleanScript.slice(0, 4800),
-      voice_id: voiceId,
-      speed: 1.0,
-    };
   }
 
-  const aspectRatio = params.aspectRatio || '16:9';
-  const dimension = aspectRatio === '9:16' ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
+  // Build HeyGen API v3 POST /v3/videos request
+  const payload: Record<string, any> = {
+    type: 'avatar',
+    avatar_id: avatarId,
+    title: (params.thaiSummary || cleanScript.slice(0, 60) || 'Komkid Avatar Video').slice(0, 100),
+    aspect_ratio: aspectRatio,
+    output_format: 'mp4',
+  };
+  if (uploadedAssetId) {
+    payload.audio_asset_id = uploadedAssetId;
+  } else if (audioPublicUrl) {
+    payload.audio_url = audioPublicUrl;
+  } else {
+    payload.script = cleanScript.slice(0, 4800);
+    payload.voice_id = voiceId;
+  }
+  if (params.caption) {
+    payload.caption = { file_format: 'srt', style: 'default' };
+  }
 
-  const createResp = await fetch('https://api.heygen.com/v2/video/generate', {
-    method: 'POST',
-    headers: {
-      'X-Api-Key': apiKey,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      video_inputs: [
-        {
-          character,
-          voice: voiceObj,
-          background: {
-            type: 'color',
-            value: params.backgroundColor || '#0c203b',
-          },
-        },
-      ],
-      dimension,
-      caption: Boolean(params.caption),
-    }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  const createJson = (await createResp.json().catch(() => ({}))) as any;
-  const videoId = createJson?.data?.video_id;
+  const submitV3 = async (targetAvatarId: string) => {
+    const resp = await fetch('https://api.heygen.com/v3/videos', {
+      method: 'POST',
+      headers: {
+        'X-Api-Key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ ...payload, avatar_id: targetAvatarId }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const json = (await resp.json().catch(() => ({}))) as any;
+    return { resp, json };
+  };
+
+  let { resp: createResp, json: createJson } = await submitV3(avatarId);
+
+  // If the user pasted an Avatar Group ID instead of a Look ID, auto-resolve to its Look ID and retry once
+  if (!createResp.ok) {
+    const looksResp = await fetch(
+      `https://api.heygen.com/v3/avatars/looks?group_id=${encodeURIComponent(avatarId)}`,
+      { headers: { 'X-Api-Key': apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
+    ).catch(() => null);
+    if (looksResp && looksResp.ok) {
+      const looksJson = (await looksResp.json().catch(() => ({}))) as any;
+      const looks = Array.isArray(looksJson?.data) ? looksJson.data : [];
+      const wantOrient = aspectRatio === '9:16' ? 'portrait' : 'landscape';
+      const resolvedLook =
+        looks.find((l: any) => l?.id && l.id !== avatarId && l.preferred_orientation === wantOrient) ||
+        looks.find((l: any) => l?.id && l.id !== avatarId);
+      if (resolvedLook?.id) {
+        avatarId = String(resolvedLook.id);
+        ({ resp: createResp, json: createJson } = await submitV3(avatarId));
+      }
+    }
+  }
+
+  const videoId = createJson?.data?.id || createJson?.data?.video_id || createJson?.id;
   if (!createResp.ok || !videoId) {
     throw new Error(
-      `HeyGen Generate Error (HTTP ${createResp.status}): ${String(
-        createJson?.error?.message || createJson?.message || JSON.stringify(createJson).slice(0, 200)
+      `HeyGen v3 Generate Error (HTTP ${createResp.status}): ${String(
+        createJson?.error?.message || createJson?.message || JSON.stringify(createJson).slice(0, 220)
       )}`
     );
   }
 
-  // Poll until completed (up to ~6 minutes on VPS; 45s on serverless)
+  // Poll GET /v3/videos/{video_id} until completed (up to ~6 minutes on VPS; 45s on serverless)
   const maxPolls = IS_SERVERLESS ? 8 : 72;
   let finalVideoUrl = '';
   for (let i = 0; i < maxPolls; i++) {
     await new Promise((r) => setTimeout(r, 5000));
     const stResp = await fetch(
-      `https://api.heygen.com/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`,
+      `https://api.heygen.com/v3/videos/${encodeURIComponent(String(videoId))}`,
       {
         headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
         signal: AbortSignal.timeout(15_000),
@@ -724,14 +804,23 @@ export async function generateHeyGenAvatarVideo(params: {
     );
     const stJson = (await stResp.json().catch(() => ({}))) as any;
     const status = String(stJson?.data?.status || '');
-    if (status === 'completed' && stJson?.data?.video_url) {
-      finalVideoUrl = String(stJson.data.video_url);
-      break;
+    if (status === 'completed') {
+      const urlCandidate = params.caption
+        ? stJson?.data?.captioned_video_url || stJson?.data?.video_url
+        : stJson?.data?.video_url;
+      if (urlCandidate) {
+        finalVideoUrl = String(urlCandidate);
+        break;
+      }
     }
     if (status === 'failed') {
       throw new Error(
         `HeyGen เรนเดอร์วิดีโอไม่สำเร็จ: ${String(
-          stJson?.data?.error?.message || stJson?.data?.error || 'unknown error'
+          stJson?.data?.failure_message ||
+            stJson?.data?.failure_code ||
+            stJson?.data?.error?.message ||
+            stJson?.data?.error ||
+            'unknown error'
         )}`
       );
     }
@@ -754,7 +843,7 @@ export async function generateHeyGenAvatarVideo(params: {
   return await recordMediaAsset({
     mediaType: 'video',
     provider: 'heygen',
-    model: `heygen:${cleanAvatarId}`,
+    model: `heygen:${avatarId}`,
     prompt: (cleanScript || params.thaiSummary || 'HeyGen Avatar Video').slice(0, 600),
     fileUrl: `/uploads/videos/${filename}`,
     mimeType: 'video/mp4',
@@ -844,26 +933,19 @@ export async function generateRealVideo(params: {
   const aspectRatio = params.aspectRatio || '16:9';
   const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
 
-  // HeyGen Talking Avatar Video (explicit engine='heygen' or 'heygen:<avatarId>')
-  if (params.engine === 'heygen' || params.engine?.startsWith('heygen:')) {
-    const explicitAvatar = params.engine.startsWith('heygen:')
+  // HeyGen Talking Avatar Video (explicit engine='heygen' or 'heygen:<avatarId>', OR default when HeyGen is configured & engine is auto)
+  if (
+    params.engine === 'heygen' ||
+    params.engine?.startsWith('heygen:') ||
+    (!params.engine && Boolean(heygenKey))
+  ) {
+    const explicitAvatar = params.engine?.startsWith('heygen:')
       ? params.engine.slice('heygen:'.length)
       : undefined;
     return await generateHeyGenAvatarVideo({
       script: prompt,
       aspectRatio,
       avatarId: explicitAvatar,
-      workflowId: params.workflowId ?? null,
-      thaiSummary: params.thaiSummary,
-      reviewStatus: params.reviewStatus || 'approved',
-    });
-  }
-
-  // Fallback to HeyGen automatically when no Gemini/Vertex/OpenAI-FFmpeg is available
-  if (!geminiKey && (!projectId || !accessToken) && !openaiKey && heygenKey) {
-    return await generateHeyGenAvatarVideo({
-      script: prompt,
-      aspectRatio,
       workflowId: params.workflowId ?? null,
       thaiSummary: params.thaiSummary,
       reviewStatus: params.reviewStatus || 'approved',
