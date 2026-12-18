@@ -2,18 +2,12 @@
   "version": 2,
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "functions": {
-    "api/index.js": {
-      "maxDuration": 60,
-      "includeFiles": "dist/**"
-    }
-  },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/uploads/(.*)", "destination": "/api/index" },
-    { "source": "/articles/(.*)", "destination": "/api/index" },
-    { "source": "/robots.txt", "destination": "/api/index" },
-    { "source": "/sitemap.xml", "destination": "/api/index" },
+    { "source": "/api/:path*", "destination": "http://5.183.33.183.sslip.io/api/:path*" },
+    { "source": "/uploads/:path*", "destination": "http://5.183.33.183.sslip.io/uploads/:path*" },
+    { "source": "/articles/:path*", "destination": "http://5.183.33.183.sslip.io/articles/:path*" },
+    { "source": "/robots.txt", "destination": "http://5.183.33.183.sslip.io/robots.txt" },
+    { "source": "/sitemap.xml", "destination": "http://5.183.33.183.sslip.io/sitemap.xml" },
     { "source": "/((?!api/|uploads/|assets/|images/|favicon|robots\\.txt|sitemap\\.xml).*)", "destination": "/index.html" }
   ]
 }
