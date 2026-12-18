@@ -3,10 +3,16 @@ import { Check, Copy, ExternalLink } from 'lucide-react';
 import { api } from '../api';
 import { Button, Card, ConfirmDialog, Input, Notice, StatusText } from './ui';
 
-type Key = 'line_oa' | 'facebook' | 'tiktok';
+type Key = 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'line_oa';
 type Info = Awaited<ReturnType<typeof api.getChannelConnectInfo>>;
 
-const NAMES: Record<Key, string> = { line_oa: 'LINE Official Account', facebook: 'Facebook เพจ', tiktok: 'TikTok' };
+const NAMES: Record<Key, string> = {
+  facebook: 'Facebook เพจ',
+  instagram: 'Instagram Business',
+  tiktok: 'TikTok',
+  youtube: 'YouTube ช่องหลัก',
+  line_oa: 'LINE Official Account',
+};
 
 const Steps: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed text-slate-700">{children}</ol>
@@ -53,8 +59,12 @@ export const ChannelConnect: React.FC = () => {
   const [fbManual, setFbManual] = useState(false);
   const [fbPageId, setFbPageId] = useState('');
   const [fbToken, setFbToken] = useState('');
+  const [igAccountId, setIgAccountId] = useState('');
+  const [igToken, setIgToken] = useState('');
   const [ttKey, setTtKey] = useState('');
   const [ttSecret, setTtSecret] = useState('');
+  const [ytClientId, setYtClientId] = useState('');
+  const [ytSecret, setYtSecret] = useState('');
   const [offKey, setOffKey] = useState<Key | null>(null);
   const [pickNonce, setPickNonce] = useState('');
   const [pages, setPages] = useState<{ id: string; name: string }[]>([]);
@@ -65,12 +75,13 @@ export const ChannelConnect: React.FC = () => {
       setInfo(i);
       setFbAppId((v) => v || i.facebook.appId);
       setTtKey((v) => v || i.tiktok.appId);
+      setYtClientId((v) => v || i.youtube?.appId || '');
     } catch (e) {
       setNotice({ tone: 'error', text: (e as Error).message });
     }
   }, []);
 
-  // Coming back from Facebook / TikTok: show what happened
+  // Coming back from Facebook / TikTok / YouTube: show what happened
   useEffect(() => {
     load();
     const q = new URLSearchParams(window.location.search);
@@ -78,7 +89,14 @@ export const ChannelConnect: React.FC = () => {
     const ch = q.get('channel');
     if (!result || !ch) return;
     window.history.replaceState({}, '', '/admin');
-    const name = ch === 'facebook' ? 'Facebook' : ch === 'tiktok' ? 'TikTok' : ch;
+    const name =
+      ch === 'facebook'
+        ? 'Facebook (และ Instagram ที่ผูกไว้)'
+        : ch === 'tiktok'
+        ? 'TikTok'
+        : ch === 'youtube'
+        ? 'YouTube'
+        : ch;
     if (result === 'ok') setNotice({ tone: 'ok', text: `เชื่อมต่อ ${name} สำเร็จแล้ว` });
     else if (result === 'choose' && q.get('nonce')) {
       const nonce = q.get('nonce')!;
@@ -101,9 +119,14 @@ export const ChannelConnect: React.FC = () => {
     }
   };
 
-  const oauth = (key: 'facebook' | 'tiktok', id: string, secret: string) =>
+  const oauth = (key: 'facebook' | 'tiktok' | 'youtube', id: string, secret: string) =>
     run(`${key}-oauth`, async () => {
-      const has = key === 'facebook' ? info?.facebook.hasApp : info?.tiktok.hasApp;
+      const has =
+        key === 'facebook'
+          ? info?.facebook.hasApp
+          : key === 'youtube'
+          ? info?.youtube?.hasApp
+          : info?.tiktok.hasApp;
       if (id.trim() || secret.trim() || !has) await api.saveChannelApp(key, id, secret || '__KEEP__');
       const { url } = await api.startChannelOauth(key);
       window.location.assign(url);
@@ -190,10 +213,12 @@ export const ChannelConnect: React.FC = () => {
                 className="w-full justify-start"
                 disabled={busy !== null}
                 onClick={() => run('fb-pick', async () => {
-                  await api.chooseFacebookPage(pickNonce, p.id);
+                  const res = await api.chooseFacebookPage(pickNonce, p.id);
                   setPickNonce('');
                   setPages([]);
-                  return `เชื่อมต่อเพจ "${p.name}" สำเร็จแล้ว`;
+                  return res.igAccountName
+                    ? `เชื่อมต่อเพจ "${p.name}" และ Instagram (${res.igAccountName}) สำเร็จแล้ว`
+                    : `เชื่อมต่อเพจ "${p.name}" สำเร็จแล้ว`;
                 })}
               >
                 {p.name}
@@ -265,7 +290,7 @@ export const ChannelConnect: React.FC = () => {
                     {info && <CopyBox value={info.redirectUri} />}
                   </li>
                   <li>ไปที่ <strong>การตั้งค่า ▸ พื้นฐาน</strong> คัดลอก <strong>App ID</strong> และ <strong>App Secret</strong> (กดแสดงก่อน) มาวางด้านล่าง</li>
-                  <li>กด <strong>เชื่อมต่อด้วย Facebook</strong> เลือกเพจที่ต้องการแล้วกดอนุญาต ระบบจะพากลับมาที่หน้านี้เอง</li>
+                  <li>กด <strong>เชื่อมต่อด้วย Facebook</strong> เลือกเพจที่ต้องการแล้วกดอนุญาต ระบบจะเชื่อมต่อ Facebook เพจ และ <strong>Instagram Business</strong> ที่ผูกกับเพจให้อัตโนมัติ</li>
                 </Steps>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <Input value={fbAppId} onChange={(e) => setFbAppId(e.target.value)} placeholder="App ID" inputMode="numeric" />
@@ -276,7 +301,7 @@ export const ChannelConnect: React.FC = () => {
                   disabled={busy !== null || (!info?.facebook.hasApp && (!fbAppId.trim() || !fbSecret.trim()))}
                   onClick={() => oauth('facebook', fbAppId, fbSecret)}
                 >
-                  {busy === 'facebook-oauth' ? 'กำลังไป Facebook' : 'เชื่อมต่อด้วย Facebook'}
+                  {busy === 'facebook-oauth' ? 'กำลังไป Facebook' : 'เชื่อมต่อด้วย Facebook (+ IG อัตโนมัติ)'}
                 </Button>
                 <p className="text-xs text-slate-500">แอปของคุณอยู่ในโหมดพัฒนา ใช้โพสต์ลงเพจที่คุณเป็นผู้ดูแลได้ทันที ไม่ต้องส่งแอปให้ Facebook ตรวจสอบ</p>
               </>
@@ -305,6 +330,77 @@ export const ChannelConnect: React.FC = () => {
                 </Button>
               </>
             )}
+          </>
+        )}
+      </Card>
+
+      {/* ------------------------------------------------------------ Instagram Business */}
+      <Card className="space-y-4 p-5">
+        {header('instagram')}
+        {!status('instagram')?.connected && (
+          <>
+            <p className="text-sm text-slate-600">
+              <strong>วิธีง่ายที่สุด:</strong> ผูกบัญชี Instagram Business เข้ากับ Facebook เพจของคุณ แล้วกด <strong>เชื่อมต่อด้วย Facebook</strong> ด้านบน ระบบจะดึงบัญชี Instagram มาเชื่อมให้อัตโนมัติ หรือกรอก IG Business Account ID และ Graph Token เองด้านล่าง
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Input
+                value={igAccountId}
+                onChange={(e) => setIgAccountId(e.target.value)}
+                placeholder="Instagram Business Account ID (ตัวเลข)"
+                inputMode="numeric"
+              />
+              <Input
+                type="password"
+                autoComplete="off"
+                value={igToken}
+                onChange={(e) => setIgToken(e.target.value)}
+                placeholder="Meta Graph Access Token"
+              />
+            </div>
+            <Button
+              variant="primary"
+              disabled={busy !== null || !igAccountId.trim() || igToken.trim().length < 30}
+              onClick={() =>
+                run('ig-manual', async () => {
+                  const r = await api.connectInstagramManual(igAccountId.trim(), igToken.trim());
+                  setIgToken('');
+                  return `เชื่อมต่อ Instagram (${r.accountName}) สำเร็จแล้ว`;
+                })
+              }
+            >
+              {busy === 'ig-manual' ? 'กำลังตรวจสอบ' : 'ตรวจสอบและเชื่อมต่อ Instagram'}
+            </Button>
+          </>
+        )}
+      </Card>
+
+      {/* ------------------------------------------------------------ YouTube */}
+      <Card className="space-y-4 p-5">
+        {header('youtube')}
+        {!status('youtube')?.connected && (
+          <>
+            <Steps>
+              <li>
+                <strong>ขั้นเตรียมครั้งเดียว:</strong> เปิด <Ext href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">Google Cloud Console</Ext> เปิดใช้งาน <strong>YouTube Data API v3</strong>
+              </li>
+              <li>
+                ไปที่ <strong>APIs &amp; Services ▸ Credentials</strong> กดสร้าง <strong>OAuth client ID (Web application)</strong> แล้ววางลิงก์นี้ในช่อง <strong>Authorized redirect URIs</strong>
+                {info && <CopyBox value={info.redirectUri} />}
+              </li>
+              <li>คัดลอก <strong>Client ID</strong> และ <strong>Client secret</strong> มาวางด้านล่าง แล้วกด <strong>เชื่อมต่อด้วย YouTube</strong></li>
+            </Steps>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Input value={ytClientId} onChange={(e) => setYtClientId(e.target.value)} placeholder="Google OAuth Client ID (...apps.googleusercontent.com)" />
+              <Input type="password" autoComplete="off" value={ytSecret} onChange={(e) => setYtSecret(e.target.value)} placeholder={info?.youtube?.hasApp ? 'Client Secret (บันทึกไว้แล้ว เว้นว่างได้)' : 'Client Secret'} />
+            </div>
+            <Button
+              variant="primary"
+              disabled={busy !== null || (!info?.youtube?.hasApp && (!ytClientId.trim() || !ytSecret.trim()))}
+              onClick={() => oauth('youtube', ytClientId, ytSecret)}
+            >
+              {busy === 'youtube-oauth' ? 'กำลังไป Google / YouTube' : 'เชื่อมต่อด้วย YouTube'}
+            </Button>
+            <p className="text-xs text-slate-500">ระบบจะเก็บ Refresh Token แบบเข้ารหัสและต่ออายุอัตโนมัติ เพื่อให้ CEO Agent อัปโหลดวิดีโอ .mp4 ขึ้นช่อง YouTube ได้ทันที</p>
           </>
         )}
       </Card>

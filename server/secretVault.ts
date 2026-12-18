@@ -17,6 +17,7 @@ export const SECRET_SETTING_KEYS = new Set<string>([
   'local_api_key',
   'oauth_facebook_app_secret',
   'oauth_tiktok_client_secret',
+  'oauth_youtube_client_secret',
 ]);
 
 export const NEVER_EXPORT_SETTING_KEYS = new Set<string>([

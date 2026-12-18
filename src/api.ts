@@ -783,6 +783,7 @@ export const api = {
       redirectUri: string;
       facebook: { hasApp: boolean; appId: string };
       tiktok: { hasApp: boolean; appId: string };
+      youtube: { hasApp: boolean; appId: string };
       status: Record<string, { key: string; connected: boolean; accountName: string; mode: string; lastVerifiedAt: string }>;
     }>('/api/channels/connect-info'),
   connectLine: (token: string) =>
@@ -795,17 +796,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ pageId, token }),
     }),
-  saveChannelApp: (key: 'facebook' | 'tiktok', appId: string, appSecret: string) =>
+  connectInstagramManual: (igAccountId: string, token: string) =>
+    request<{ ok: boolean; accountName: string; detail: string }>('/api/channels/instagram/connect-manual', {
+      method: 'POST',
+      body: JSON.stringify({ igAccountId, token }),
+    }),
+  saveChannelApp: (key: 'facebook' | 'tiktok' | 'youtube', appId: string, appSecret: string) =>
     request<{ ok: boolean; hasApp: boolean }>(`/api/channels/${key}/app`, {
       method: 'POST',
       body: JSON.stringify({ appId, appSecret }),
     }),
-  startChannelOauth: (key: 'facebook' | 'tiktok') =>
+  startChannelOauth: (key: 'facebook' | 'tiktok' | 'youtube') =>
     request<{ url: string }>(`/api/channels/${key}/oauth/start`, { method: 'POST' }),
   listFacebookPages: (nonce: string) =>
     request<{ pages: { id: string; name: string }[] }>(`/api/channels/facebook/pages?nonce=${encodeURIComponent(nonce)}`),
   chooseFacebookPage: (nonce: string, pageId: string) =>
-    request<{ ok: boolean; accountName: string }>('/api/channels/facebook/choose-page', {
+    request<{ ok: boolean; accountName: string; igAccountName?: string }>('/api/channels/facebook/choose-page', {
       method: 'POST',
       body: JSON.stringify({ nonce, pageId }),
     }),

@@ -14,11 +14,12 @@ import {
   saveAppCredentials,
   saveConnection,
   verifyFacebookPage,
+  verifyInstagramAccount,
   verifyLine,
   type OAuthChannel,
 } from './channelConnect.ts';
 
-const CONNECTABLE = ['line_oa', 'facebook', 'tiktok'];
+const CONNECTABLE = ['line_oa', 'facebook', 'instagram', 'youtube', 'tiktok'];
 
 function originOf(req: Request): string {
   const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
@@ -38,6 +39,7 @@ export function registerChannelRoutes(app: Express) {
       redirectUri: redirectUri(origin),
       facebook: info('facebook'),
       tiktok: info('tiktok'),
+      youtube: info('youtube'),
       status: Object.fromEntries(CONNECTABLE.map((k) => [k, connectionStatus(k)])),
     });
   });
@@ -64,14 +66,26 @@ export function registerChannelRoutes(app: Express) {
     res.json({ ok: true, accountName: v.accountName, detail: v.detail });
   });
 
-  // One-time app credentials of the site owner's own Facebook / TikTok app.
+  // Instagram Business manual fallback (IG Business Account ID + Graph Access Token).
+  app.post('/api/channels/instagram/connect-manual', async (req: Request, res: Response) => {
+    const igId = String(req.body?.igAccountId ?? '').trim();
+    const token = String(req.body?.token ?? '').trim();
+    if (!/^\d{5,}$/.test(igId)) return void res.status(400).json({ error: 'Instagram Business Account ID ต้องเป็นตัวเลข' });
+    if (token.length < 30) return void res.status(400).json({ error: 'Graph Access Token สั้นเกินไป' });
+    const v = await verifyInstagramAccount(igId, token);
+    if (!v.ok) return void res.status(400).json({ error: v.error });
+    saveConnection('instagram', { accessToken: token, targetId: igId, accountName: v.accountName, mode: 'manual' });
+    res.json({ ok: true, accountName: v.accountName, detail: v.detail });
+  });
+
+  // One-time app credentials of the site owner's own Facebook / TikTok / YouTube app.
   app.post('/api/channels/:key/app', (req: Request, res: Response) => {
     const key = String(req.params.key) as OAuthChannel;
     if (!OAUTH_CHANNELS.includes(key)) return void res.status(404).json({ error: 'ช่องทางนี้ไม่ใช้แอปของแพลตฟอร์ม' });
     const id = String(req.body?.appId ?? '').trim();
     const secret = String(req.body?.appSecret ?? '').trim();
-    if (id && !/^[A-Za-z0-9_-]{6,64}$/.test(id)) return void res.status(400).json({ error: 'App ID / Client key ไม่ถูกต้อง (ตรวจว่าไม่มีช่องว่างหรืออักขระแปลก)' });
-    if (secret && secret !== '__KEEP__' && !/^[A-Za-z0-9_-]{8,128}$/.test(secret)) return void res.status(400).json({ error: 'App Secret / Client secret ไม่ถูกต้อง' });
+    if (id && !/^[A-Za-z0-9._-]{6,128}$/.test(id)) return void res.status(400).json({ error: 'App ID / Client ID ไม่ถูกต้อง (ตรวจว่าไม่มีช่องว่างหรืออักขระแปลก)' });
+    if (secret && secret !== '__KEEP__' && !/^[A-Za-z0-9._-]{8,128}$/.test(secret)) return void res.status(400).json({ error: 'App Secret / Client Secret ไม่ถูกต้อง' });
     saveAppCredentials(key, id, secret);
     const c = getAppCredentials(key);
     res.json({ ok: true, hasApp: Boolean(c.id && c.secret) });
@@ -112,7 +126,7 @@ export function registerChannelRoutes(app: Express) {
   app.post('/api/channels/facebook/choose-page', async (req, res) => {
     const v = await chooseFacebookPage(String(req.body?.nonce || ''), String(req.body?.pageId || ''));
     if (!v.ok) return void res.status(400).json({ error: v.error });
-    res.json({ ok: true, accountName: v.accountName });
+    res.json({ ok: true, accountName: v.accountName, igAccountName: v.igAccountName });
   });
 
   app.post('/api/channels/:key/verify', async (req, res) => {

@@ -49,6 +49,28 @@ async function resolveVideoBytes(videoUrl?: string): Promise<Buffer | null> {
   return null;
 }
 
+function resolvePublicMediaUrl(url?: string): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  if (/^https:\/\//i.test(clean)) return clean;
+  if (!clean.startsWith('/')) return '';
+  let base = (process.env.PUBLIC_SITE_URL || '').trim().replace(/\/$/, '');
+  if (!base) {
+    try {
+      const row = db.prepare('SELECT primary_domain FROM site_config WHERE id = 1').get() as
+        | { primary_domain?: string }
+        | undefined;
+      const dom = String(row?.primary_domain || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+      if (dom && !/^localhost|^127\./i.test(dom)) {
+        base = `https://${dom}`;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return base ? `${base}${clean}` : '';
+}
+
 export async function dispatchSingleChannelReal(
   input: DispatchChannelInput
 ): Promise<DispatchChannelOutcome> {
@@ -58,8 +80,8 @@ export async function dispatchSingleChannelReal(
 
   const chName = cfg ? String(cfg.channel_name) : input.channelKey;
   const token =
-    input.channelKey === 'tiktok'
-      ? await getUsableToken('tiktok') // refreshes the short-lived TikTok token when needed
+    input.channelKey === 'tiktok' || input.channelKey === 'youtube'
+      ? await getUsableToken(input.channelKey) // auto-refreshes short-lived TikTok/YouTube tokens
       : decryptSecretValue(cfg?.access_token, `channel:${input.channelKey}`);
   const targetId = String(cfg?.target_id || '').trim();
   const webhookUrl = String(cfg?.webhook_url || '').trim();
@@ -261,11 +283,12 @@ export async function dispatchSingleChannelReal(
         text: `${input.title}\n\n${input.content.slice(0, 4500)}`,
       },
     ];
-    if (input.coverImage && /^https:\/\//i.test(input.coverImage)) {
+    const publicCover = resolvePublicMediaUrl(input.coverImage);
+    if (publicCover) {
       messages.push({
         type: 'image',
-        originalContentUrl: input.coverImage,
-        previewImageUrl: input.coverImage,
+        originalContentUrl: publicCover,
+        previewImageUrl: publicCover,
       });
     }
 
@@ -317,8 +340,10 @@ export async function dispatchSingleChannelReal(
     }
 
     const fullMessage = `${input.title}\n\n${input.content}`;
-    const hasPublicVideo = /^https:\/\//i.test(input.videoUrl || '');
-    const hasPublicPhoto = /^https:\/\//i.test(input.coverImage || '');
+    const resolvedVideo = resolvePublicMediaUrl(input.videoUrl);
+    const resolvedPhoto = resolvePublicMediaUrl(input.coverImage);
+    const hasPublicVideo = Boolean(resolvedVideo);
+    const hasPublicPhoto = Boolean(resolvedPhoto);
 
     const fbEndpoint = hasPublicVideo
       ? `https://graph-video.facebook.com/v21.0/${targetId}/videos`
@@ -328,14 +353,14 @@ export async function dispatchSingleChannelReal(
 
     const fbPayload = hasPublicVideo
       ? {
-          file_url: input.videoUrl,
+          file_url: resolvedVideo,
           title: input.title,
           description: fullMessage,
           access_token: token,
         }
       : hasPublicPhoto
       ? {
-          url: input.coverImage,
+          url: resolvedPhoto,
           caption: fullMessage,
           access_token: token,
         }
@@ -391,8 +416,8 @@ export async function dispatchSingleChannelReal(
       };
     }
 
-    const publicImage = /^https:\/\//i.test(input.coverImage) ? input.coverImage : '';
-    const publicVideo = /^https:\/\//i.test(input.videoUrl) ? input.videoUrl : '';
+    const publicImage = resolvePublicMediaUrl(input.coverImage);
+    const publicVideo = resolvePublicMediaUrl(input.videoUrl);
 
     if (!publicImage && !publicVideo) {
       return {
@@ -402,7 +427,7 @@ export async function dispatchSingleChannelReal(
         status: 'failed',
         externalUrl: '',
         responseNote:
-          'Instagram Graph API กำหนดให้ต้องแนบ Public HTTPS Image/Video URL (หรือส่งผ่าน Webhook)',
+          'Instagram Graph API กำหนดให้ต้องแนบ Public HTTPS Image/Video URL (ตั้ง Primary Domain เช่น komkid.in.th หรือส่งผ่าน Webhook)',
       };
     }
 
@@ -434,6 +459,32 @@ export async function dispatchSingleChannelReal(
           s1Json?.error?.message || `HTTP ${step1.status}`
         }`,
       };
+    }
+
+    // Instagram REELS containers process asynchronously; wait until FINISHED before publishing.
+    if (publicVideo) {
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        try {
+          const stResp = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(s1Json.id)}?fields=status_code&access_token=${encodeURIComponent(token)}`
+          );
+          const stJson = (await stResp.json()) as any;
+          if (stJson?.status_code === 'FINISHED') break;
+          if (stJson?.status_code === 'ERROR') {
+            return {
+              channelKey: 'instagram',
+              channelName: chName,
+              mode: 'live_api',
+              status: 'failed',
+              externalUrl: '',
+              responseNote: 'Instagram ประมวลผลไฟล์วิดีโอ Reels ไม่สำเร็จ (ตรวจสอบความละเอียด/อัตราส่วนวิดีโอ)',
+            };
+          }
+        } catch {
+          break;
+        }
+      }
     }
 
     const step2 = await fetch(`https://graph.facebook.com/v21.0/${targetId}/media_publish`, {
@@ -661,9 +712,9 @@ export async function dispatchSingleChannelReal(
     }
 
     if (videoBytes && videoBytes.length > 0) {
-      const initResp = await fetch(
-        'https://open.tiktokapis.com/v2/post/publish/video/init/',
-        {
+      let privacyLevel: 'PUBLIC_TO_EVERYONE' | 'SELF_ONLY' = 'PUBLIC_TO_EVERYONE';
+      const initTikTokUpload = async (privacy: 'PUBLIC_TO_EVERYONE' | 'SELF_ONLY') => {
+        const resp = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -672,7 +723,7 @@ export async function dispatchSingleChannelReal(
           body: JSON.stringify({
             post_info: {
               title: `${input.title} #คมคิดbyKOMKRIT`.slice(0, 140),
-              privacy_level: 'PUBLIC_TO_EVERYONE',
+              privacy_level: privacy,
             },
             source_info: {
               source: 'FILE_UPLOAD',
@@ -681,10 +732,18 @@ export async function dispatchSingleChannelReal(
               total_chunk_count: 1,
             },
           }),
-        }
-      );
+        });
+        return { resp, json: (await resp.json()) as any };
+      };
 
-      const initJson = (await initResp.json()) as any;
+      let { resp: initResp, json: initJson } = await initTikTokUpload(privacyLevel);
+      if ((!initResp.ok || !initJson?.data?.upload_url) && /unaudited|private/i.test(JSON.stringify(initJson))) {
+        privacyLevel = 'SELF_ONLY';
+        const retry = await initTikTokUpload('SELF_ONLY');
+        initResp = retry.resp;
+        initJson = retry.json;
+      }
+
       if (!initResp.ok || !initJson?.data?.upload_url) {
         return {
           channelKey: 'tiktok',
@@ -727,7 +786,10 @@ export async function dispatchSingleChannelReal(
         mode: 'live_api',
         status: 'published',
         externalUrl: cfg?.handle_or_url || 'https://tiktok.com',
-        responseNote: `อัปโหลดวิดีโอขึ้น TikTok จริงสำเร็จ! (Publish ID: ${initJson.data.publish_id})`,
+        responseNote:
+          privacyLevel === 'SELF_ONLY'
+            ? `อัปโหลดวิดีโอขึ้น TikTok สำเร็จ (โหมดส่วนตัว SELF_ONLY ระหว่างรอ TikTok Audit • Publish ID: ${initJson.data.publish_id})`
+            : `อัปโหลดวิดีโอขึ้น TikTok จริงสำเร็จ! (Publish ID: ${initJson.data.publish_id})`,
       };
     }
 

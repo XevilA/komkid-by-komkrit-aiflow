@@ -118,7 +118,8 @@ var SECRET_SETTING_KEYS = /* @__PURE__ */ new Set([
   "resend_api_key",
   "local_api_key",
   "oauth_facebook_app_secret",
-  "oauth_tiktok_client_secret"
+  "oauth_tiktok_client_secret",
+  "oauth_youtube_client_secret"
 ]);
 var NEVER_EXPORT_SETTING_KEYS = /* @__PURE__ */ new Set([
   "admin_password",
@@ -5551,7 +5552,7 @@ import path4 from "node:path";
 // server/channelConnect.ts
 import crypto5 from "node:crypto";
 var FB_VERSION = "v21.0";
-var OAUTH_CHANNELS = ["facebook", "tiktok"];
+var OAUTH_CHANNELS = ["facebook", "tiktok", "youtube"];
 var fail = (error) => ({ ok: false, accountName: "", detail: "", error });
 async function jsonFetch(url, init) {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15e3) });
@@ -5621,6 +5622,55 @@ async function verifyTikTok(accessToken) {
     return fail(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D TikTok \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err.message}`);
   }
 }
+async function verifyInstagramAccount(igId, token) {
+  try {
+    const { status, data } = await jsonFetch(
+      `https://graph.facebook.com/${FB_VERSION}/${encodeURIComponent(igId)}?fields=id,username,name,followers_count&access_token=${encodeURIComponent(token)}`
+    );
+    if (status === 200 && (data?.username || data?.name || data?.id)) {
+      const uname = data.username ? `@${data.username}` : String(data.name || data.id);
+      return {
+        ok: true,
+        accountName: uname,
+        detail: data.followers_count !== void 0 ? `\u0E1C\u0E39\u0E49\u0E15\u0E34\u0E14\u0E15\u0E32\u0E21 ${Number(data.followers_count).toLocaleString("th-TH")} \u0E04\u0E19` : "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Instagram Business \u0E41\u0E25\u0E49\u0E27"
+      };
+    }
+    const msg = String(data?.error?.message || "");
+    if (data?.error?.code === 190) return fail("\u0E42\u0E17\u0E40\u0E04\u0E47\u0E19 Instagram/Meta \u0E2B\u0E21\u0E14\u0E2D\u0E32\u0E22\u0E38\u0E2B\u0E23\u0E37\u0E2D\u0E16\u0E39\u0E01\u0E22\u0E01\u0E40\u0E25\u0E34\u0E01 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48");
+    return fail(`Instagram \u0E1B\u0E0F\u0E34\u0E40\u0E2A\u0E18\u0E01\u0E32\u0E23\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E19\u0E35\u0E49 (HTTP ${status})${msg ? `: ${msg.slice(0, 140)}` : ""}`);
+  } catch (err) {
+    return fail(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Instagram \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err.message}`);
+  }
+}
+async function verifyYouTube(accessToken) {
+  try {
+    const { status, data } = await jsonFetch(
+      "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true",
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const item = Array.isArray(data?.items) ? data.items[0] : null;
+    if (status === 200 && item?.id) {
+      const title = String(item.snippet?.title || item.id);
+      const subs = item.statistics?.subscriberCount;
+      return {
+        ok: true,
+        channelId: String(item.id),
+        accountName: title,
+        detail: subs !== void 0 ? `\u0E1C\u0E39\u0E49\u0E15\u0E34\u0E14\u0E15\u0E32\u0E21 ${Number(subs).toLocaleString("th-TH")} \u0E04\u0E19` : "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E41\u0E25\u0E49\u0E27"
+      };
+    }
+    if (status === 200 && Array.isArray(data?.items) && data.items.length === 0) {
+      return fail("\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google \u0E19\u0E35\u0E49\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E01\u0E23\u0E38\u0E13\u0E32\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E01\u0E48\u0E2D\u0E19\u0E41\u0E25\u0E49\u0E27\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48");
+    }
+    if (status === 401 || status === 403) {
+      return fail("\u0E42\u0E17\u0E40\u0E04\u0E47\u0E19 YouTube \u0E2B\u0E21\u0E14\u0E2D\u0E32\u0E22\u0E38\u0E2B\u0E23\u0E37\u0E2D\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E1B\u0E34\u0E14\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C YouTube Data API v3 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48");
+    }
+    const msg = String(data?.error?.message || "");
+    return fail(`YouTube \u0E15\u0E2D\u0E1A\u0E01\u0E25\u0E31\u0E1A\u0E1C\u0E34\u0E14\u0E1B\u0E01\u0E15\u0E34 (HTTP ${status})${msg ? `: ${msg.slice(0, 140)}` : ""}`);
+  } catch (err) {
+    return fail(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D YouTube \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err.message}`);
+  }
+}
 function row(key) {
   return db.prepare("SELECT * FROM channel_configs WHERE channel_key = ?").get(key);
 }
@@ -5655,7 +5705,7 @@ function disconnect(key) {
 function connectionStatus(key) {
   const r = row(key);
   const token = r ? decryptSecretValue(r.access_token, `channel:${key}`) : "";
-  const needsTarget = key === "facebook";
+  const needsTarget = key === "facebook" || key === "instagram";
   return {
     key,
     connected: Boolean(token) && (!needsTarget || Boolean(r?.target_id)),
@@ -5669,7 +5719,7 @@ async function reverify(key) {
   if (!r) return fail("\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E19\u0E35\u0E49");
   const token = await getUsableToken(key);
   if (!token) return fail("\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E19\u0E35\u0E49");
-  const v = key === "line_oa" ? await verifyLine(token) : key === "facebook" ? await verifyFacebookPage(String(r.target_id || ""), token) : key === "tiktok" ? await verifyTikTok(token) : fail("\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E19\u0E35\u0E49\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34");
+  const v = key === "line_oa" ? await verifyLine(token) : key === "facebook" ? await verifyFacebookPage(String(r.target_id || ""), token) : key === "instagram" ? await verifyInstagramAccount(String(r.target_id || ""), token) : key === "youtube" ? await verifyYouTube(token) : key === "tiktok" ? await verifyTikTok(token) : fail("\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E19\u0E35\u0E49\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34");
   if (v.ok) {
     db.prepare("UPDATE channel_configs SET last_verified_at = ?, account_name = ? WHERE channel_key = ?").run(
       (/* @__PURE__ */ new Date()).toISOString(),
@@ -5680,18 +5730,27 @@ async function reverify(key) {
   return v;
 }
 function getAppCredentials(ch) {
-  return ch === "facebook" ? {
-    id: getSettingValue("oauth_facebook_app_id", "FACEBOOK_APP_ID"),
-    secret: getSettingValue("oauth_facebook_app_secret", "FACEBOOK_APP_SECRET")
-  } : {
+  if (ch === "facebook") {
+    return {
+      id: getSettingValue("oauth_facebook_app_id", "FACEBOOK_APP_ID"),
+      secret: getSettingValue("oauth_facebook_app_secret", "FACEBOOK_APP_SECRET")
+    };
+  }
+  if (ch === "youtube") {
+    return {
+      id: getSettingValue("oauth_youtube_client_id", "YOUTUBE_CLIENT_ID"),
+      secret: getSettingValue("oauth_youtube_client_secret", "YOUTUBE_CLIENT_SECRET")
+    };
+  }
+  return {
     id: getSettingValue("oauth_tiktok_client_key", "TIKTOK_CLIENT_KEY"),
     secret: getSettingValue("oauth_tiktok_client_secret", "TIKTOK_CLIENT_SECRET")
   };
 }
 function saveAppCredentials(ch, id, secret) {
   const set = db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)");
-  const idKey = ch === "facebook" ? "oauth_facebook_app_id" : "oauth_tiktok_client_key";
-  const secKey = ch === "facebook" ? "oauth_facebook_app_secret" : "oauth_tiktok_client_secret";
+  const idKey = ch === "facebook" ? "oauth_facebook_app_id" : ch === "youtube" ? "oauth_youtube_client_id" : "oauth_tiktok_client_key";
+  const secKey = ch === "facebook" ? "oauth_facebook_app_secret" : ch === "youtube" ? "oauth_youtube_client_secret" : "oauth_tiktok_client_secret";
   if (id.trim()) set.run(idKey, id.trim());
   if (secret.trim() && secret.trim() !== "__KEEP__") set.run(secKey, encryptSecretValue(secret.trim(), secKey));
 }
@@ -5732,8 +5791,26 @@ function authorizeUrl(ch, origin) {
     u2.searchParams.set("client_id", id);
     u2.searchParams.set("redirect_uri", redirectUri(origin));
     u2.searchParams.set("state", state);
-    u2.searchParams.set("scope", "pages_show_list,pages_manage_posts,pages_read_engagement");
+    u2.searchParams.set(
+      "scope",
+      "pages_show_list,pages_manage_posts,pages_read_engagement,instagram_basic,instagram_content_publish"
+    );
     u2.searchParams.set("response_type", "code");
+    return { url: u2.toString() };
+  }
+  if (ch === "youtube") {
+    const u2 = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    u2.searchParams.set("client_id", id);
+    u2.searchParams.set("redirect_uri", redirectUri(origin));
+    u2.searchParams.set("state", state);
+    u2.searchParams.set(
+      "scope",
+      "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+    );
+    u2.searchParams.set("response_type", "code");
+    u2.searchParams.set("access_type", "offline");
+    u2.searchParams.set("prompt", "consent");
+    u2.searchParams.set("include_granted_scopes", "true");
     return { url: u2.toString() };
   }
   const u = new URL("https://www.tiktok.com/v2/auth/authorize/");
@@ -5783,9 +5860,15 @@ async function handleCallback(code, st) {
       );
       const userToken = long.data?.access_token || short.data.access_token;
       const pages = await jsonFetch(
-        `https://graph.facebook.com/${FB_VERSION}/me/accounts?fields=id,name,access_token&limit=50&access_token=${encodeURIComponent(userToken)}`
+        `https://graph.facebook.com/${FB_VERSION}/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name}&limit=50&access_token=${encodeURIComponent(userToken)}`
       );
-      const list = (Array.isArray(pages.data?.data) ? pages.data.data : []).filter((p) => p?.id && p?.access_token).map((p) => ({ id: String(p.id), name: String(p.name || p.id), token: String(p.access_token) }));
+      const list = (Array.isArray(pages.data?.data) ? pages.data.data : []).filter((p) => p?.id && p?.access_token).map((p) => ({
+        id: String(p.id),
+        name: String(p.name || p.id),
+        token: String(p.access_token),
+        igId: p?.instagram_business_account?.id ? String(p.instagram_business_account.id) : void 0,
+        igUsername: p?.instagram_business_account?.username ? String(p.instagram_business_account.username) : p?.instagram_business_account?.name ? String(p.instagram_business_account.name) : void 0
+      }));
       if (list.length === 0) {
         return {
           ok: false,
@@ -5797,9 +5880,51 @@ async function handleCallback(code, st) {
         const v2 = await verifyFacebookPage(list[0].id, list[0].token);
         if (!v2.ok) return { ok: false, channel: "facebook", error: v2.error || "\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E40\u0E1E\u0E08\u0E44\u0E21\u0E48\u0E1C\u0E48\u0E32\u0E19" };
         saveConnection("facebook", { accessToken: list[0].token, targetId: list[0].id, accountName: v2.accountName, mode: "oauth" });
+        if (list[0].igId) {
+          saveConnection("instagram", {
+            accessToken: list[0].token,
+            targetId: list[0].igId,
+            accountName: list[0].igUsername ? `@${list[0].igUsername.replace(/^@/, "")}` : v2.accountName,
+            mode: "oauth",
+            handle: list[0].igUsername ? `https://instagram.com/${list[0].igUsername.replace(/^@/, "")}` : ""
+          });
+        }
         return { ok: true, channel: "facebook", next: "done" };
       }
       return { ok: true, channel: "facebook", next: "choose-page", nonce: putPending("facebook", list) };
+    }
+    if (st.ch === "youtube") {
+      const body2 = new URLSearchParams({
+        client_id: id,
+        client_secret: secret,
+        code,
+        grant_type: "authorization_code",
+        redirect_uri: redirect
+      });
+      const tok2 = await jsonFetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body2
+      });
+      if (!tok2.data?.access_token) {
+        return {
+          ok: false,
+          channel: "youtube",
+          error: `Google \u0E44\u0E21\u0E48\u0E22\u0E2D\u0E21\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 YouTube: ${String(tok2.data?.error_description || tok2.data?.error || "").slice(0, 160)}`
+        };
+      }
+      const v2 = await verifyYouTube(tok2.data.access_token);
+      if (!v2.ok) return { ok: false, channel: "youtube", error: v2.error || "\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E44\u0E21\u0E48\u0E1C\u0E48\u0E32\u0E19" };
+      saveConnection("youtube", {
+        accessToken: tok2.data.access_token,
+        refreshToken: tok2.data.refresh_token,
+        expiresAt: new Date(Date.now() + Number(tok2.data.expires_in || 3600) * 1e3).toISOString(),
+        targetId: v2.channelId || "",
+        accountName: v2.accountName,
+        mode: "oauth",
+        handle: v2.channelId ? `https://www.youtube.com/channel/${v2.channelId}` : ""
+      });
+      return { ok: true, channel: "youtube", next: "done" };
     }
     const body = new URLSearchParams({
       client_key: id,
@@ -5838,8 +5963,19 @@ async function chooseFacebookPage(nonce, pageId) {
   const v = await verifyFacebookPage(page.id, page.token);
   if (!v.ok) return v;
   saveConnection("facebook", { accessToken: page.token, targetId: page.id, accountName: v.accountName, mode: "oauth" });
+  let igAccountName;
+  if (page.igId) {
+    igAccountName = page.igUsername ? `@${page.igUsername.replace(/^@/, "")}` : v.accountName;
+    saveConnection("instagram", {
+      accessToken: page.token,
+      targetId: page.igId,
+      accountName: igAccountName,
+      mode: "oauth",
+      handle: page.igUsername ? `https://instagram.com/${page.igUsername.replace(/^@/, "")}` : ""
+    });
+  }
   dropPending(nonce);
-  return v;
+  return { ...v, igAccountName };
 }
 function pendingPageNames(nonce) {
   const pages = takePending(nonce, "facebook");
@@ -5849,12 +5985,36 @@ async function getUsableToken(key) {
   const r = row(key);
   if (!r) return "";
   const token = decryptSecretValue(r.access_token, `channel:${key}`);
-  if (key !== "tiktok" || !r.token_expires_at || !r.refresh_token) return token;
+  if (key !== "tiktok" && key !== "youtube" || !r.token_expires_at || !r.refresh_token) return token;
   if (new Date(r.token_expires_at).getTime() - Date.now() > 10 * 60 * 1e3) return token;
   const refresh = decryptSecretValue(r.refresh_token, `channel:${key}:refresh`);
-  const { id, secret } = getAppCredentials("tiktok");
+  const { id, secret } = getAppCredentials(key);
   if (!refresh || !id || !secret) return token;
   try {
+    if (key === "youtube") {
+      const res2 = await jsonFetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: id,
+          client_secret: secret,
+          grant_type: "refresh_token",
+          refresh_token: refresh
+        })
+      });
+      if (res2.data?.access_token) {
+        saveConnection("youtube", {
+          accessToken: res2.data.access_token,
+          refreshToken: res2.data.refresh_token || refresh,
+          expiresAt: new Date(Date.now() + Number(res2.data.expires_in || 3600) * 1e3).toISOString(),
+          targetId: String(r.target_id || ""),
+          accountName: String(r.account_name || ""),
+          mode: "oauth"
+        });
+        return res2.data.access_token;
+      }
+      return token;
+    }
     const res = await jsonFetch("https://open.tiktokapis.com/v2/oauth/token/", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -5897,10 +6057,28 @@ async function resolveVideoBytes(videoUrl) {
   }
   return null;
 }
+function resolvePublicMediaUrl(url) {
+  const clean = (url || "").trim();
+  if (!clean) return "";
+  if (/^https:\/\//i.test(clean)) return clean;
+  if (!clean.startsWith("/")) return "";
+  let base = (process.env.PUBLIC_SITE_URL || "").trim().replace(/\/$/, "");
+  if (!base) {
+    try {
+      const row2 = db.prepare("SELECT primary_domain FROM site_config WHERE id = 1").get();
+      const dom = String(row2?.primary_domain || "").trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
+      if (dom && !/^localhost|^127\./i.test(dom)) {
+        base = `https://${dom}`;
+      }
+    } catch {
+    }
+  }
+  return base ? `${base}${clean}` : "";
+}
 async function dispatchSingleChannelReal(input) {
   const cfg = db.prepare("SELECT * FROM channel_configs WHERE channel_key = ?").get(input.channelKey);
   const chName = cfg ? String(cfg.channel_name) : input.channelKey;
-  const token = input.channelKey === "tiktok" ? await getUsableToken("tiktok") : decryptSecretValue(cfg?.access_token, `channel:${input.channelKey}`);
+  const token = input.channelKey === "tiktok" || input.channelKey === "youtube" ? await getUsableToken(input.channelKey) : decryptSecretValue(cfg?.access_token, `channel:${input.channelKey}`);
   const targetId = String(cfg?.target_id || "").trim();
   const webhookUrl = String(cfg?.webhook_url || "").trim();
   const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -6065,11 +6243,12 @@ async function dispatchSingleChannelReal(input) {
 ${input.content.slice(0, 4500)}`
       }
     ];
-    if (input.coverImage && /^https:\/\//i.test(input.coverImage)) {
+    const publicCover = resolvePublicMediaUrl(input.coverImage);
+    if (publicCover) {
       messages.push({
         type: "image",
-        originalContentUrl: input.coverImage,
-        previewImageUrl: input.coverImage
+        originalContentUrl: publicCover,
+        previewImageUrl: publicCover
       });
     }
     const lineResp = await fetch("https://api.line.me/v2/bot/message/broadcast", {
@@ -6114,16 +6293,18 @@ ${input.content.slice(0, 4500)}`
     const fullMessage = `${input.title}
 
 ${input.content}`;
-    const hasPublicVideo = /^https:\/\//i.test(input.videoUrl || "");
-    const hasPublicPhoto = /^https:\/\//i.test(input.coverImage || "");
+    const resolvedVideo = resolvePublicMediaUrl(input.videoUrl);
+    const resolvedPhoto = resolvePublicMediaUrl(input.coverImage);
+    const hasPublicVideo = Boolean(resolvedVideo);
+    const hasPublicPhoto = Boolean(resolvedPhoto);
     const fbEndpoint = hasPublicVideo ? `https://graph-video.facebook.com/v21.0/${targetId}/videos` : hasPublicPhoto ? `https://graph.facebook.com/v21.0/${targetId}/photos` : `https://graph.facebook.com/v21.0/${targetId}/feed`;
     const fbPayload = hasPublicVideo ? {
-      file_url: input.videoUrl,
+      file_url: resolvedVideo,
       title: input.title,
       description: fullMessage,
       access_token: token
     } : hasPublicPhoto ? {
-      url: input.coverImage,
+      url: resolvedPhoto,
       caption: fullMessage,
       access_token: token
     } : {
@@ -6167,8 +6348,8 @@ ${input.content}`;
         responseNote: "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Instagram Business Account ID \u0E41\u0E25\u0E30 Graph Access Token (\u0E2B\u0E23\u0E37\u0E2D Webhook URL)"
       };
     }
-    const publicImage = /^https:\/\//i.test(input.coverImage) ? input.coverImage : "";
-    const publicVideo = /^https:\/\//i.test(input.videoUrl) ? input.videoUrl : "";
+    const publicImage = resolvePublicMediaUrl(input.coverImage);
+    const publicVideo = resolvePublicMediaUrl(input.videoUrl);
     if (!publicImage && !publicVideo) {
       return {
         channelKey: "instagram",
@@ -6176,7 +6357,7 @@ ${input.content}`;
         mode: "live_api",
         status: "failed",
         externalUrl: "",
-        responseNote: "Instagram Graph API \u0E01\u0E33\u0E2B\u0E19\u0E14\u0E43\u0E2B\u0E49\u0E15\u0E49\u0E2D\u0E07\u0E41\u0E19\u0E1A Public HTTPS Image/Video URL (\u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E48\u0E07\u0E1C\u0E48\u0E32\u0E19 Webhook)"
+        responseNote: "Instagram Graph API \u0E01\u0E33\u0E2B\u0E19\u0E14\u0E43\u0E2B\u0E49\u0E15\u0E49\u0E2D\u0E07\u0E41\u0E19\u0E1A Public HTTPS Image/Video URL (\u0E15\u0E31\u0E49\u0E07 Primary Domain \u0E40\u0E0A\u0E48\u0E19 komkid.in.th \u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E48\u0E07\u0E1C\u0E48\u0E32\u0E19 Webhook)"
       };
     }
     const containerPayload = {
@@ -6206,6 +6387,30 @@ ${input.content}`.slice(0, 2150),
         externalUrl: "",
         responseNote: `Instagram Media Container Error: ${s1Json?.error?.message || `HTTP ${step1.status}`}`
       };
+    }
+    if (publicVideo) {
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        try {
+          const stResp = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(s1Json.id)}?fields=status_code&access_token=${encodeURIComponent(token)}`
+          );
+          const stJson = await stResp.json();
+          if (stJson?.status_code === "FINISHED") break;
+          if (stJson?.status_code === "ERROR") {
+            return {
+              channelKey: "instagram",
+              channelName: chName,
+              mode: "live_api",
+              status: "failed",
+              externalUrl: "",
+              responseNote: "Instagram \u0E1B\u0E23\u0E30\u0E21\u0E27\u0E25\u0E1C\u0E25\u0E44\u0E1F\u0E25\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D Reels \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E04\u0E27\u0E32\u0E21\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14/\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E2A\u0E48\u0E27\u0E19\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D)"
+            };
+          }
+        } catch {
+          break;
+        }
+      }
     }
     const step2 = await fetch(`https://graph.facebook.com/v21.0/${targetId}/media_publish`, {
       method: "POST",
@@ -6402,9 +6607,9 @@ ${input.content}`.slice(0, 275);
       };
     }
     if (videoBytes && videoBytes.length > 0) {
-      const initResp = await fetch(
-        "https://open.tiktokapis.com/v2/post/publish/video/init/",
-        {
+      let privacyLevel = "PUBLIC_TO_EVERYONE";
+      const initTikTokUpload = async (privacy) => {
+        const resp = await fetch("https://open.tiktokapis.com/v2/post/publish/video/init/", {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
@@ -6413,7 +6618,7 @@ ${input.content}`.slice(0, 275);
           body: JSON.stringify({
             post_info: {
               title: `${input.title} #\u0E04\u0E21\u0E04\u0E34\u0E14byKOMKRIT`.slice(0, 140),
-              privacy_level: "PUBLIC_TO_EVERYONE"
+              privacy_level: privacy
             },
             source_info: {
               source: "FILE_UPLOAD",
@@ -6422,9 +6627,16 @@ ${input.content}`.slice(0, 275);
               total_chunk_count: 1
             }
           })
-        }
-      );
-      const initJson = await initResp.json();
+        });
+        return { resp, json: await resp.json() };
+      };
+      let { resp: initResp, json: initJson } = await initTikTokUpload(privacyLevel);
+      if ((!initResp.ok || !initJson?.data?.upload_url) && /unaudited|private/i.test(JSON.stringify(initJson))) {
+        privacyLevel = "SELF_ONLY";
+        const retry = await initTikTokUpload("SELF_ONLY");
+        initResp = retry.resp;
+        initJson = retry.json;
+      }
       if (!initResp.ok || !initJson?.data?.upload_url) {
         return {
           channelKey: "tiktok",
@@ -6460,7 +6672,7 @@ ${input.content}`.slice(0, 275);
         mode: "live_api",
         status: "published",
         externalUrl: cfg?.handle_or_url || "https://tiktok.com",
-        responseNote: `\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E02\u0E36\u0E49\u0E19 TikTok \u0E08\u0E23\u0E34\u0E07\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (Publish ID: ${initJson.data.publish_id})`
+        responseNote: privacyLevel === "SELF_ONLY" ? `\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E02\u0E36\u0E49\u0E19 TikTok \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E42\u0E2B\u0E21\u0E14\u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 SELF_ONLY \u0E23\u0E30\u0E2B\u0E27\u0E48\u0E32\u0E07\u0E23\u0E2D TikTok Audit \u2022 Publish ID: ${initJson.data.publish_id})` : `\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E02\u0E36\u0E49\u0E19 TikTok \u0E08\u0E23\u0E34\u0E07\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (Publish ID: ${initJson.data.publish_id})`
       };
     }
     const pullResp = await fetch(
@@ -8235,7 +8447,7 @@ function createLimiter(opts) {
 }
 
 // server/channelRoutes.ts
-var CONNECTABLE = ["line_oa", "facebook", "tiktok"];
+var CONNECTABLE = ["line_oa", "facebook", "instagram", "youtube", "tiktok"];
 function originOf(req) {
   const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
@@ -8252,6 +8464,7 @@ function registerChannelRoutes(app2) {
       redirectUri: redirectUri(origin),
       facebook: info("facebook"),
       tiktok: info("tiktok"),
+      youtube: info("youtube"),
       status: Object.fromEntries(CONNECTABLE.map((k) => [k, connectionStatus(k)]))
     });
   });
@@ -8273,13 +8486,23 @@ function registerChannelRoutes(app2) {
     saveConnection("facebook", { accessToken: token, targetId: pageId, accountName: v.accountName, mode: "manual" });
     res.json({ ok: true, accountName: v.accountName, detail: v.detail });
   });
+  app2.post("/api/channels/instagram/connect-manual", async (req, res) => {
+    const igId = String(req.body?.igAccountId ?? "").trim();
+    const token = String(req.body?.token ?? "").trim();
+    if (!/^\d{5,}$/.test(igId)) return void res.status(400).json({ error: "Instagram Business Account ID \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E31\u0E27\u0E40\u0E25\u0E02" });
+    if (token.length < 30) return void res.status(400).json({ error: "Graph Access Token \u0E2A\u0E31\u0E49\u0E19\u0E40\u0E01\u0E34\u0E19\u0E44\u0E1B" });
+    const v = await verifyInstagramAccount(igId, token);
+    if (!v.ok) return void res.status(400).json({ error: v.error });
+    saveConnection("instagram", { accessToken: token, targetId: igId, accountName: v.accountName, mode: "manual" });
+    res.json({ ok: true, accountName: v.accountName, detail: v.detail });
+  });
   app2.post("/api/channels/:key/app", (req, res) => {
     const key = String(req.params.key);
     if (!OAUTH_CHANNELS.includes(key)) return void res.status(404).json({ error: "\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E19\u0E35\u0E49\u0E44\u0E21\u0E48\u0E43\u0E0A\u0E49\u0E41\u0E2D\u0E1B\u0E02\u0E2D\u0E07\u0E41\u0E1E\u0E25\u0E15\u0E1F\u0E2D\u0E23\u0E4C\u0E21" });
     const id = String(req.body?.appId ?? "").trim();
     const secret = String(req.body?.appSecret ?? "").trim();
-    if (id && !/^[A-Za-z0-9_-]{6,64}$/.test(id)) return void res.status(400).json({ error: "App ID / Client key \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E15\u0E23\u0E27\u0E08\u0E27\u0E48\u0E32\u0E44\u0E21\u0E48\u0E21\u0E35\u0E0A\u0E48\u0E2D\u0E07\u0E27\u0E48\u0E32\u0E07\u0E2B\u0E23\u0E37\u0E2D\u0E2D\u0E31\u0E01\u0E02\u0E23\u0E30\u0E41\u0E1B\u0E25\u0E01)" });
-    if (secret && secret !== "__KEEP__" && !/^[A-Za-z0-9_-]{8,128}$/.test(secret)) return void res.status(400).json({ error: "App Secret / Client secret \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07" });
+    if (id && !/^[A-Za-z0-9._-]{6,128}$/.test(id)) return void res.status(400).json({ error: "App ID / Client ID \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E15\u0E23\u0E27\u0E08\u0E27\u0E48\u0E32\u0E44\u0E21\u0E48\u0E21\u0E35\u0E0A\u0E48\u0E2D\u0E07\u0E27\u0E48\u0E32\u0E07\u0E2B\u0E23\u0E37\u0E2D\u0E2D\u0E31\u0E01\u0E02\u0E23\u0E30\u0E41\u0E1B\u0E25\u0E01)" });
+    if (secret && secret !== "__KEEP__" && !/^[A-Za-z0-9._-]{8,128}$/.test(secret)) return void res.status(400).json({ error: "App Secret / Client Secret \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07" });
     saveAppCredentials(key, id, secret);
     const c = getAppCredentials(key);
     res.json({ ok: true, hasApp: Boolean(c.id && c.secret) });
@@ -8313,7 +8536,7 @@ function registerChannelRoutes(app2) {
   app2.post("/api/channels/facebook/choose-page", async (req, res) => {
     const v = await chooseFacebookPage(String(req.body?.nonce || ""), String(req.body?.pageId || ""));
     if (!v.ok) return void res.status(400).json({ error: v.error });
-    res.json({ ok: true, accountName: v.accountName });
+    res.json({ ok: true, accountName: v.accountName, igAccountName: v.igAccountName });
   });
   app2.post("/api/channels/:key/verify", async (req, res) => {
     const key = String(req.params.key);
