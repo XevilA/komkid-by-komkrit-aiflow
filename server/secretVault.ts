@@ -13,6 +13,7 @@ export const SECRET_SETTING_KEYS = new Set<string>([
   'openai_api_key',
   'vertex_access_token',
   'elevenlabs_api_key',
+  'heygen_api_key',
   'resend_api_key',
   'local_api_key',
   'oauth_facebook_app_secret',

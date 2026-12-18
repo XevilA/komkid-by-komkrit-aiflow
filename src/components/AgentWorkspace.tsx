@@ -513,7 +513,11 @@ export const AgentWorkspace: React.FC<Props> = ({
                     {caps.webSearch ? ', ค้นเว็บ' : ''}
                     {caps.image ? ', สร้างภาพ' : ''}
                     {caps.audio ? ', สร้างเสียง' : ''}
-                    {caps.video ? ', สร้างวิดีโอ' : ''}
+                    {caps.heygen
+                      ? ', วิดีโอ Avatar (HeyGen)'
+                      : caps.video
+                      ? ', สร้างวิดีโอ'
+                      : ''}
                     {caps.channels.length ? `, โพสต์ ${caps.channels.length} ช่องทาง` : ''}
                     {!caps.video && ' (ยังไม่พร้อม: วิดีโอ)'}
                   </p>

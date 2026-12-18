@@ -153,6 +153,13 @@ export const FlowAndChatStudio: React.FC<Props> = ({
   const combinedLiveVideoModels: LiveModelOption[] = React.useMemo(() => {
     const merged: LiveModelOption[] = [];
     const seen = new Set<string>();
+    if (settings?.hasHeygenKey) {
+      seen.add('heygen');
+      merged.push({
+        id: 'heygen',
+        label: 'HeyGen Talking Avatar (พี่คมกฤชพูดจริง HD MP4)',
+      });
+    }
     for (const m of [
       ...(liveModels?.providers.gemini?.videoModels || []),
       ...(liveModels?.providers.vertex_veo?.videoModels || []),
@@ -169,7 +176,7 @@ export const FlowAndChatStudio: React.FC<Props> = ({
       });
     }
     return merged;
-  }, [liveModels]);
+  }, [liveModels, settings?.hasHeygenKey]);
 
   const activeFlow =
     flowProjects.find((p) => p.id === selectedFlowId) || flowProjects[0] || null;
@@ -1130,7 +1137,11 @@ export const FlowAndChatStudio: React.FC<Props> = ({
               required
               value={directVidPrompt}
               onChange={(e) => setDirectVidPrompt(e.target.value)}
-              placeholder="ระบุคำอธิบายฉากวิดีโอ..."
+              placeholder={
+                directVidEngine === 'heygen'
+                  ? 'พิมพ์บทพูดภาษาไทยที่ต้องการให้ HeyGen Avatar พูดจริง (ลิปซิงค์ขยับปาก)...'
+                  : 'ระบุคำอธิบายฉากวิดีโอ...'
+              }
               className="w-full rounded-md border border-slate-300 p-2.5 text-xs"
             />
             <div className="grid grid-cols-3 gap-2">

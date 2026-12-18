@@ -91,6 +91,7 @@ export function getProviderConfigs() {
   const deepseekKey = getSettingValue('deepseek_api_key', 'DEEPSEEK_API_KEY');
   const openaiKey = getSettingValue('openai_api_key', 'OPENAI_API_KEY');
   const elevenlabsKey = getSettingValue('elevenlabs_api_key', 'ELEVENLABS_API_KEY');
+  const heygenKey = getSettingValue('heygen_api_key', 'HEYGEN_API_KEY');
   const resendKey = getSettingValue('resend_api_key', 'RESEND_API_KEY');
 
   return {
@@ -129,6 +130,11 @@ export function getProviderConfigs() {
       apiKey: elevenlabsKey,
       model: getSettingValue('elevenlabs_model'),
       voiceId: getSettingValue('elevenlabs_voice_id'),
+    },
+    heygen: {
+      apiKey: heygenKey,
+      avatarId: getSettingValue('heygen_avatar_id', 'HEYGEN_AVATAR_ID'),
+      voiceId: getSettingValue('heygen_voice_id', 'HEYGEN_VOICE_ID'),
     },
     resend: {
       apiKey: resendKey,

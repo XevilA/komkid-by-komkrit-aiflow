@@ -115,6 +115,7 @@ var SECRET_SETTING_KEYS = /* @__PURE__ */ new Set([
   "openai_api_key",
   "vertex_access_token",
   "elevenlabs_api_key",
+  "heygen_api_key",
   "resend_api_key",
   "local_api_key",
   "oauth_facebook_app_secret",
@@ -2516,6 +2517,238 @@ async function generateRealImageOnce(params) {
     reviewStatus: params.reviewStatus
   });
 }
+async function fetchHeyGenLiveCatalog(apiKeyOverride) {
+  const apiKey = apiKeyOverride?.trim() || getSettingValue("heygen_api_key", "HEYGEN_API_KEY");
+  if (!apiKey) {
+    return { connected: false, avatars: [], voices: [] };
+  }
+  try {
+    const [avResp, voResp] = await Promise.all([
+      fetch("https://api.heygen.com/v2/avatars", {
+        headers: { "X-Api-Key": apiKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(15e3)
+      }),
+      fetch("https://api.heygen.com/v2/voices", {
+        headers: { "X-Api-Key": apiKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(15e3)
+      })
+    ]);
+    const avJson = await avResp.json().catch(() => ({}));
+    if (!avResp.ok) {
+      return {
+        connected: false,
+        avatars: [],
+        voices: [],
+        error: String(avJson?.error?.message || avJson?.message || `HeyGen API HTTP ${avResp.status}`)
+      };
+    }
+    const voJson = await voResp.json().catch(() => ({}));
+    const avatars = [];
+    const talkingPhotos = Array.isArray(avJson?.data?.talking_photos) ? avJson.data.talking_photos : [];
+    for (const tp of talkingPhotos) {
+      if (!tp?.talking_photo_id) continue;
+      avatars.push({
+        id: `talking_photo:${String(tp.talking_photo_id)}`,
+        name: `${String(tp.talking_photo_name || tp.talking_photo_id)} (Talking Photo)`,
+        type: "talking_photo",
+        previewImageUrl: tp.preview_image_url || void 0
+      });
+    }
+    const videoAvatars = Array.isArray(avJson?.data?.avatars) ? avJson.data.avatars : [];
+    for (const av of videoAvatars) {
+      if (!av?.avatar_id) continue;
+      avatars.push({
+        id: String(av.avatar_id),
+        name: String(av.avatar_name || av.avatar_id),
+        type: "avatar",
+        previewImageUrl: av.preview_image_url || void 0,
+        gender: av.gender || void 0
+      });
+    }
+    const rawVoices = Array.isArray(voJson?.data?.voices) ? voJson.data.voices : [];
+    const voices = rawVoices.filter((v) => v?.voice_id).map((v) => ({
+      id: String(v.voice_id),
+      name: String(v.name || v.voice_id),
+      language: String(v.language || "Unknown"),
+      gender: v.gender || void 0
+    }));
+    voices.sort((a, b) => {
+      const rank = (lang) => /thai|^th\b/i.test(lang) ? 2 : /multi/i.test(lang) ? 1 : 0;
+      return rank(b.language) - rank(a.language);
+    });
+    return { connected: true, avatars, voices };
+  } catch (err) {
+    return {
+      connected: false,
+      avatars: [],
+      voices: [],
+      error: err.message || "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D HeyGen API \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08"
+    };
+  }
+}
+async function uploadAudioToHeyGen(localPath, apiKey) {
+  try {
+    const bytes = fs3.readFileSync(localPath);
+    const ext = path3.extname(localPath).toLowerCase();
+    const contentType = ext === ".wav" ? "audio/wav" : "audio/mpeg";
+    const resp = await fetch("https://upload.heygen.com/v1/asset", {
+      method: "POST",
+      headers: {
+        "X-Api-Key": apiKey,
+        "Content-Type": contentType
+      },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(45e3)
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) return null;
+    return data?.data?.id ? String(data.data.id) : null;
+  } catch {
+    return null;
+  }
+}
+async function generateHeyGenAvatarVideo(params) {
+  const apiKey = getSettingValue("heygen_api_key", "HEYGEN_API_KEY");
+  if (!apiKey) {
+    throw new Error(
+      '\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 HeyGen API Key \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E2A\u0E48\u0E04\u0E35\u0E22\u0E4C\u0E43\u0E19\u0E40\u0E21\u0E19\u0E39 "\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E23\u0E30\u0E1A\u0E1A \u25B8 \u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D API \u0E41\u0E25\u0E30\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19"'
+    );
+  }
+  const cleanScript = (params.script || "").trim();
+  if (!cleanScript && !params.audioFileUrl) {
+    throw new Error("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E30\u0E1A\u0E38\u0E1A\u0E17\u0E1E\u0E39\u0E14\u0E2B\u0E23\u0E37\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E43\u0E2B\u0E49 Avatar \u0E1E\u0E39\u0E14");
+  }
+  let avatarId = (params.avatarId || getSettingValue("heygen_avatar_id", "HEYGEN_AVATAR_ID") || "").trim();
+  let voiceId = (params.voiceId || getSettingValue("heygen_voice_id", "HEYGEN_VOICE_ID") || "").trim();
+  if (!avatarId || !voiceId && !params.audioFileUrl) {
+    const cat2 = await fetchHeyGenLiveCatalog(apiKey);
+    if (!cat2.connected) {
+      throw new Error(cat2.error || "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E14\u0E36\u0E07\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D Avatar \u0E08\u0E32\u0E01 HeyGen API \u0E44\u0E14\u0E49");
+    }
+    if (!avatarId) {
+      if (cat2.avatars.length === 0) {
+        throw new Error("\u0E44\u0E21\u0E48\u0E1E\u0E1A Avatar \u0E43\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 HeyGen \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E2A\u0E23\u0E49\u0E32\u0E07 Avatar \u0E2B\u0E23\u0E37\u0E2D Talking Photo \u0E43\u0E19 HeyGen \u0E01\u0E48\u0E2D\u0E19");
+      }
+      avatarId = cat2.avatars[0].id;
+    }
+    if (!voiceId && !params.audioFileUrl) {
+      if (cat2.voices.length === 0) {
+        throw new Error("\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1E\u0E32\u0E01\u0E22\u0E4C\u0E43\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 HeyGen \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13");
+      }
+      voiceId = cat2.voices[0].id;
+    }
+  }
+  const isTalkingPhoto = avatarId.startsWith("talking_photo:");
+  const cleanAvatarId = isTalkingPhoto ? avatarId.slice("talking_photo:".length) : avatarId;
+  const character = isTalkingPhoto ? { type: "talking_photo", talking_photo_id: cleanAvatarId } : { type: "avatar", avatar_id: cleanAvatarId, avatar_style: "normal" };
+  let voiceObj;
+  if (params.audioFileUrl) {
+    const localAudio = await resolveLocalAssetPath(params.audioFileUrl);
+    const uploadedAssetId = localAudio && fs3.existsSync(localAudio) ? await uploadAudioToHeyGen(localAudio, apiKey) : null;
+    if (uploadedAssetId) {
+      voiceObj = { type: "audio", audio_asset_id: uploadedAssetId };
+    } else if (/^https:\/\//i.test(params.audioFileUrl)) {
+      voiceObj = { type: "audio", audio_url: params.audioFileUrl };
+    } else {
+      voiceObj = {
+        type: "text",
+        input_text: cleanScript.slice(0, 4800),
+        voice_id: voiceId,
+        speed: 1
+      };
+    }
+  } else {
+    voiceObj = {
+      type: "text",
+      input_text: cleanScript.slice(0, 4800),
+      voice_id: voiceId,
+      speed: 1
+    };
+  }
+  const aspectRatio = params.aspectRatio || "16:9";
+  const dimension = aspectRatio === "9:16" ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
+  const createResp = await fetch("https://api.heygen.com/v2/video/generate", {
+    method: "POST",
+    headers: {
+      "X-Api-Key": apiKey,
+      "Content-Type": "application/json",
+      Accept: "application/json"
+    },
+    body: JSON.stringify({
+      video_inputs: [
+        {
+          character,
+          voice: voiceObj,
+          background: {
+            type: "color",
+            value: params.backgroundColor || "#0c203b"
+          }
+        }
+      ],
+      dimension,
+      caption: Boolean(params.caption)
+    }),
+    signal: AbortSignal.timeout(3e4)
+  });
+  const createJson = await createResp.json().catch(() => ({}));
+  const videoId = createJson?.data?.video_id;
+  if (!createResp.ok || !videoId) {
+    throw new Error(
+      `HeyGen Generate Error (HTTP ${createResp.status}): ${String(
+        createJson?.error?.message || createJson?.message || JSON.stringify(createJson).slice(0, 200)
+      )}`
+    );
+  }
+  const maxPolls = IS_SERVERLESS ? 8 : 72;
+  let finalVideoUrl = "";
+  for (let i = 0; i < maxPolls; i++) {
+    await new Promise((r) => setTimeout(r, 5e3));
+    const stResp = await fetch(
+      `https://api.heygen.com/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`,
+      {
+        headers: { "X-Api-Key": apiKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(15e3)
+      }
+    );
+    const stJson = await stResp.json().catch(() => ({}));
+    const status = String(stJson?.data?.status || "");
+    if (status === "completed" && stJson?.data?.video_url) {
+      finalVideoUrl = String(stJson.data.video_url);
+      break;
+    }
+    if (status === "failed") {
+      throw new Error(
+        `HeyGen \u0E40\u0E23\u0E19\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${String(
+          stJson?.data?.error?.message || stJson?.data?.error || "unknown error"
+        )}`
+      );
+    }
+  }
+  if (!finalVideoUrl) {
+    throw new Error(
+      `HeyGen \u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E23\u0E19\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E19\u0E32\u0E19\u0E40\u0E01\u0E34\u0E19\u0E40\u0E27\u0E25\u0E32\u0E17\u0E35\u0E48\u0E01\u0E33\u0E2B\u0E19\u0E14 (Video ID: ${videoId}) \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E43\u0E19 HeyGen Dashboard \u0E2B\u0E23\u0E37\u0E2D\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07`
+    );
+  }
+  const dlResp = await fetch(finalVideoUrl, { signal: AbortSignal.timeout(9e4) });
+  if (!dlResp.ok) {
+    throw new Error(`\u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E08\u0E32\u0E01 HeyGen \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (HTTP ${dlResp.status})`);
+  }
+  const mp4Bytes = Buffer.from(await dlResp.arrayBuffer());
+  const filename = `heygen-avatar-${Date.now()}-${Math.round(Math.random() * 1e4)}.mp4`;
+  fs3.writeFileSync(path3.join(VIDEOS_DIR, filename), mp4Bytes);
+  return await recordMediaAsset({
+    mediaType: "video",
+    provider: "heygen",
+    model: `heygen:${cleanAvatarId}`,
+    prompt: (cleanScript || params.thaiSummary || "HeyGen Avatar Video").slice(0, 600),
+    fileUrl: `/uploads/videos/${filename}`,
+    mimeType: "video/mp4",
+    aspectRatio,
+    workflowId: params.workflowId ?? null,
+    thaiSummary: params.thaiSummary,
+    reviewStatus: params.reviewStatus
+  });
+}
 async function getVertexAccessToken() {
   const configuredToken = getSettingValue("vertex_access_token", "GOOGLE_OAUTH_ACCESS_TOKEN");
   if (configuredToken) return configuredToken;
@@ -2559,8 +2792,29 @@ async function generateRealVideo(params) {
   const accessToken = projectId ? await getVertexAccessToken() : "";
   const geminiKey = getSettingValue("gemini_api_key", "GEMINI_API_KEY") || getSettingValue("gemini_api_key", "GOOGLE_API_KEY");
   const openaiKey = getSettingValue("openai_api_key", "OPENAI_API_KEY");
+  const heygenKey = getSettingValue("heygen_api_key", "HEYGEN_API_KEY");
   const aspectRatio = params.aspectRatio || "16:9";
   const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
+  if (params.engine === "heygen" || params.engine?.startsWith("heygen:")) {
+    const explicitAvatar = params.engine.startsWith("heygen:") ? params.engine.slice("heygen:".length) : void 0;
+    return await generateHeyGenAvatarVideo({
+      script: prompt,
+      aspectRatio,
+      avatarId: explicitAvatar,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus || "approved"
+    });
+  }
+  if (!geminiKey && (!projectId || !accessToken) && !openaiKey && heygenKey) {
+    return await generateHeyGenAvatarVideo({
+      script: prompt,
+      aspectRatio,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus || "approved"
+    });
+  }
   const wantOpenAiMotion = params.engine === "openai-ffmpeg-motion" || !geminiKey && (!projectId || !accessToken) && Boolean(openaiKey);
   if (wantOpenAiMotion) {
     if (!openaiKey) {
@@ -3484,6 +3738,7 @@ function getProviderConfigs() {
   const deepseekKey = getSettingValue("deepseek_api_key", "DEEPSEEK_API_KEY");
   const openaiKey = getSettingValue("openai_api_key", "OPENAI_API_KEY");
   const elevenlabsKey = getSettingValue("elevenlabs_api_key", "ELEVENLABS_API_KEY");
+  const heygenKey = getSettingValue("heygen_api_key", "HEYGEN_API_KEY");
   const resendKey = getSettingValue("resend_api_key", "RESEND_API_KEY");
   return {
     defaultProvider: getSettingValue("ai_provider") || "auto",
@@ -3521,6 +3776,11 @@ function getProviderConfigs() {
       apiKey: elevenlabsKey,
       model: getSettingValue("elevenlabs_model"),
       voiceId: getSettingValue("elevenlabs_voice_id")
+    },
+    heygen: {
+      apiKey: heygenKey,
+      avatarId: getSettingValue("heygen_avatar_id", "HEYGEN_AVATAR_ID"),
+      voiceId: getSettingValue("heygen_voice_id", "HEYGEN_VOICE_ID")
     },
     resend: {
       apiKey: resendKey,
@@ -5659,8 +5919,10 @@ async function verifyYouTube(accessToken) {
         detail: subs !== void 0 ? `\u0E1C\u0E39\u0E49\u0E15\u0E34\u0E14\u0E15\u0E32\u0E21 ${Number(subs).toLocaleString("th-TH")} \u0E04\u0E19` : "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E41\u0E25\u0E49\u0E27"
       };
     }
-    if (status === 200 && Array.isArray(data?.items) && data.items.length === 0) {
-      return fail("\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google \u0E19\u0E35\u0E49\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E01\u0E23\u0E38\u0E13\u0E32\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E01\u0E48\u0E2D\u0E19\u0E41\u0E25\u0E49\u0E27\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48");
+    if (status === 200 && (!Array.isArray(data?.items) || data.items.length === 0)) {
+      return fail(
+        "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E43\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E17\u0E35\u0E48\u0E40\u0E25\u0E37\u0E2D\u0E01 (\u0E2B\u0E32\u0E01\u0E0A\u0E48\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19 Brand Account \u0E43\u0E2B\u0E49\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E0A\u0E37\u0E48\u0E2D\u0E0A\u0E48\u0E2D\u0E07 YouTube \u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07 Google \u0E41\u0E17\u0E19\u0E2D\u0E35\u0E40\u0E21\u0E25 \u0E2B\u0E23\u0E37\u0E2D\u0E01\u0E14\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E35\u0E48 youtube.com/create_channel \u0E01\u0E48\u0E2D\u0E19\u0E41\u0E25\u0E49\u0E27\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48)"
+      );
     }
     if (status === 401 || status === 403) {
       return fail("\u0E42\u0E17\u0E40\u0E04\u0E47\u0E19 YouTube \u0E2B\u0E21\u0E14\u0E2D\u0E32\u0E22\u0E38\u0E2B\u0E23\u0E37\u0E2D\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E1B\u0E34\u0E14\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C YouTube Data API v3 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48");
@@ -6732,6 +6994,7 @@ function getCapabilities() {
   );
   const openai = Boolean(getSettingValue("openai_api_key", "OPENAI_API_KEY"));
   const eleven = Boolean(getSettingValue("elevenlabs_api_key", "ELEVENLABS_API_KEY"));
+  const heygen = Boolean(getSettingValue("heygen_api_key", "HEYGEN_API_KEY"));
   const vertex = Boolean(getSettingValue("vertex_project_id", "GOOGLE_CLOUD_PROJECT"));
   const channels = db.prepare(
     "SELECT channel_key, channel_name, access_token, webhook_url FROM channel_configs WHERE enabled = 1 AND channel_key != 'website_blog'"
@@ -6739,7 +7002,8 @@ function getCapabilities() {
   return {
     llm: configuredProviderSet().size > 0,
     image: gemini || openai,
-    video: (gemini || vertex || openai && isLocalFfmpegAvailable()) && !IS_SERVERLESS,
+    video: (gemini || vertex || heygen || openai && isLocalFfmpegAvailable()) && !IS_SERVERLESS,
+    heygen,
     audio: gemini || openai || eleven,
     webSearch: gemini,
     channels,
@@ -7467,44 +7731,81 @@ ${JSON.stringify({ title: d.title, excerpt: d.excerpt, content: d.content.slice(
         };
       }
       const made = [];
-      for (let i = 0; i < clips.length; i++) {
-        const c = clips[i];
-        ctx.log(`\u0E1C\u0E25\u0E34\u0E15\u0E04\u0E25\u0E34\u0E1B ${i + 1}/${clips.length}`);
-        const asset = await generateRealVideo({
-          prompt: `${c.visualPrompt}. Professional presenter-style educational explainer, natural light, no on-screen text.`,
-          aspectRatio: "16:9",
-          durationSec: c.durationSec,
-          resolution: "720p",
-          workflowId: ctx.project.workflowId,
-          thaiSummary: c.title,
-          reviewStatus: "approved"
-        });
-        made.push({ url: asset.fileUrl, assetId: asset.id, caption: c.title });
-      }
       let voiceUrl = "";
       let voiceNote = "";
-      if (ctx.caps.audio) {
-        try {
-          const voice = await generateRealAudio({ text: clips.map((c) => c.narration).join(" "), workflowId: ctx.project.workflowId });
-          voiceUrl = voice.fileUrl;
-          ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
-        } catch (e) {
-          voiceNote = ` (\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1A\u0E23\u0E23\u0E22\u0E32\u0E22\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${e.message.slice(0, 80)})`;
-        }
-      } else voiceNote = " (\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E2A\u0E35\u0E22\u0E07 \u0E08\u0E36\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1A\u0E23\u0E23\u0E22\u0E32\u0E22)";
-      let master = made[0].url;
+      let master = "";
       let stitchNote = "";
-      if (made.length > 1) {
+      if (ctx.caps.heygen) {
         try {
-          const st = await stitchFlowScenesWithFfmpeg({
-            sceneVideoUrls: made.map((m) => m.url),
+          const fullNarration = clips.map((c) => c.narration).filter(Boolean).join(" ");
+          const hasEleven = Boolean(getSettingValue("elevenlabs_api_key", "ELEVENLABS_API_KEY"));
+          if (hasEleven) {
+            try {
+              ctx.log("\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1E\u0E32\u0E01\u0E22\u0E4C ElevenLabs \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A HeyGen Avatar");
+              const voice = await generateRealAudio({
+                provider: "elevenlabs",
+                text: fullNarration,
+                workflowId: ctx.project.workflowId
+              });
+              voiceUrl = voice.fileUrl;
+              ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
+            } catch (e) {
+              voiceNote = ` (\u0E43\u0E0A\u0E49\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E08\u0E32\u0E01 HeyGen \u0E41\u0E17\u0E19\u0E40\u0E19\u0E37\u0E48\u0E2D\u0E07\u0E08\u0E32\u0E01 ElevenLabs \u0E44\u0E21\u0E48\u0E1E\u0E23\u0E49\u0E2D\u0E21: ${e.message.slice(0, 60)})`;
+            }
+          }
+          ctx.log("\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E23\u0E19\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D Talking Avatar \u0E14\u0E49\u0E27\u0E22 HeyGen API v2");
+          const hgAsset = await generateHeyGenAvatarVideo({
+            script: fullNarration,
             aspectRatio: "16:9",
-            voiceoverAudioUrl: voiceUrl || void 0,
-            projectTitle: ctx.project.draft.title
+            audioFileUrl: voiceUrl || void 0,
+            caption: true,
+            workflowId: ctx.project.workflowId,
+            thaiSummary: ctx.project.draft.title,
+            reviewStatus: "approved"
           });
-          master = st.masterVideoUrl;
-        } catch (e) {
-          stitchNote = ` (\u0E15\u0E31\u0E14\u0E15\u0E48\u0E2D\u0E23\u0E27\u0E21\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u0E43\u0E0A\u0E49\u0E04\u0E25\u0E34\u0E1B\u0E41\u0E23\u0E01\u0E40\u0E1B\u0E47\u0E19\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E2B\u0E25\u0E31\u0E01: ${e.message.slice(0, 80)})`;
+          master = hgAsset.fileUrl;
+          made.push({ url: hgAsset.fileUrl, assetId: hgAsset.id, caption: `HeyGen Avatar: ${ctx.project.draft.title}` });
+        } catch (hgErr) {
+          stitchNote = ` (HeyGen \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u0E08\u0E36\u0E07\u0E2A\u0E25\u0E31\u0E1A\u0E43\u0E0A\u0E49\u0E23\u0E30\u0E1A\u0E1A\u0E1C\u0E25\u0E34\u0E15\u0E04\u0E25\u0E34\u0E1B\u0E2A\u0E33\u0E23\u0E2D\u0E07: ${hgErr.message.slice(0, 80)})`;
+        }
+      }
+      if (!master) {
+        for (let i = 0; i < clips.length; i++) {
+          const c = clips[i];
+          ctx.log(`\u0E1C\u0E25\u0E34\u0E15\u0E04\u0E25\u0E34\u0E1B ${i + 1}/${clips.length}`);
+          const asset = await generateRealVideo({
+            prompt: `${c.visualPrompt}. Professional presenter-style educational explainer, natural light, no on-screen text.`,
+            aspectRatio: "16:9",
+            durationSec: c.durationSec,
+            resolution: "720p",
+            workflowId: ctx.project.workflowId,
+            thaiSummary: c.title,
+            reviewStatus: "approved"
+          });
+          made.push({ url: asset.fileUrl, assetId: asset.id, caption: c.title });
+        }
+        if (ctx.caps.audio && !voiceUrl) {
+          try {
+            const voice = await generateRealAudio({ text: clips.map((c) => c.narration).join(" "), workflowId: ctx.project.workflowId });
+            voiceUrl = voice.fileUrl;
+            ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
+          } catch (e) {
+            voiceNote = ` (\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1A\u0E23\u0E23\u0E22\u0E32\u0E22\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${e.message.slice(0, 80)})`;
+          }
+        } else if (!voiceUrl) voiceNote = " (\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E35\u0E22\u0E4C\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E2A\u0E35\u0E22\u0E07 \u0E08\u0E36\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E1A\u0E23\u0E23\u0E22\u0E32\u0E22)";
+        master = made[0].url;
+        if (made.length > 1) {
+          try {
+            const st = await stitchFlowScenesWithFfmpeg({
+              sceneVideoUrls: made.map((m) => m.url),
+              aspectRatio: "16:9",
+              voiceoverAudioUrl: voiceUrl || void 0,
+              projectTitle: ctx.project.draft.title
+            });
+            master = st.masterVideoUrl;
+          } catch (e) {
+            stitchNote = ` (\u0E15\u0E31\u0E14\u0E15\u0E48\u0E2D\u0E23\u0E27\u0E21\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u0E43\u0E0A\u0E49\u0E04\u0E25\u0E34\u0E1B\u0E41\u0E23\u0E01\u0E40\u0E1B\u0E47\u0E19\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E2B\u0E25\u0E31\u0E01: ${e.message.slice(0, 80)})`;
+          }
         }
       }
       let t = 0;
@@ -10999,11 +11300,15 @@ app.get("/api/settings/ai", (req, res) => {
     vertexVeoModel: cfg.vertexVeo.veoModel,
     hasVertexToken: Boolean(cfg.vertexVeo.accessToken),
     vertexTokenMasked: maskSecret(cfg.vertexVeo.accessToken),
-    // ElevenLabs & Resend
+    // ElevenLabs, HeyGen & Resend
     hasElevenlabsKey: Boolean(cfg.elevenlabs.apiKey),
     elevenlabsKeyMasked: maskSecret(cfg.elevenlabs.apiKey),
     elevenlabsModel: cfg.elevenlabs.model,
     elevenlabsVoiceId: cfg.elevenlabs.voiceId,
+    hasHeygenKey: Boolean(cfg.heygen.apiKey),
+    heygenKeyMasked: maskSecret(cfg.heygen.apiKey),
+    heygenAvatarId: cfg.heygen.avatarId,
+    heygenVoiceId: cfg.heygen.voiceId,
     hasResendKey: Boolean(cfg.resend.apiKey),
     resendKeyMasked: maskSecret(cfg.resend.apiKey),
     resendFromEmail: cfg.resend.fromEmail,
@@ -11054,6 +11359,9 @@ app.put("/api/settings/ai", (req, res) => {
   saveSecret("elevenlabs_api_key", b.elevenlabsApiKey);
   saveStr("elevenlabs_model", b.elevenlabsModel);
   saveStr("elevenlabs_voice_id", b.elevenlabsVoiceId);
+  saveSecret("heygen_api_key", b.heygenApiKey);
+  saveStr("heygen_avatar_id", b.heygenAvatarId);
+  saveStr("heygen_voice_id", b.heygenVoiceId);
   saveSecret("resend_api_key", b.resendApiKey);
   saveStr("resend_from_email", b.resendFromEmail);
   saveStr("local_endpoint", b.localEndpoint);
@@ -11080,6 +11388,17 @@ app.post("/api/settings/test-provider", async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: redactSecrets(err.message, [String(apiKey || "")]) });
   }
+});
+app.get("/api/heygen/catalog", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  const cat2 = await fetchHeyGenLiveCatalog();
+  res.status(cat2.connected ? 200 : 400).json(cat2);
+});
+app.post("/api/heygen/catalog", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  const candidateKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : void 0;
+  const cat2 = await fetchHeyGenLiveCatalog(candidateKey || void 0);
+  res.status(cat2.connected ? 200 : 400).json(cat2);
 });
 app.post("/api/settings/test-extra", async (req, res) => {
   const { service, apiKey } = req.body || {};
@@ -11109,6 +11428,25 @@ app.post("/api/settings/test-extra", async (req, res) => {
       });
       return;
     }
+    if (service === "heygen") {
+      const key = String(apiKey || "").trim() || cfg.heygen.apiKey;
+      if (!key) {
+        res.status(400).json({ error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E2A\u0E48 HeyGen API Key \u0E01\u0E48\u0E2D\u0E19\u0E17\u0E14\u0E2A\u0E2D\u0E1A" });
+        return;
+      }
+      const cat2 = await fetchHeyGenLiveCatalog(key);
+      if (!cat2.connected) {
+        res.status(400).json({ error: cat2.error || "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D HeyGen API \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A API Key \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07)" });
+        return;
+      }
+      const thaiVoices = cat2.voices.filter((v) => /thai|^th\b/i.test(v.language)).length;
+      res.json({
+        ok: true,
+        latencyMs: Date.now() - startedAt,
+        detail: `\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D HeyGen \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E1E\u0E1A Avatar ${cat2.avatars.length} \u0E15\u0E31\u0E27, \u0E40\u0E2A\u0E35\u0E22\u0E07\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14 ${cat2.voices.length} \u0E40\u0E2A\u0E35\u0E22\u0E07, \u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22 ${thaiVoices} \u0E40\u0E2A\u0E35\u0E22\u0E07)`
+      });
+      return;
+    }
     if (service === "resend") {
       const key = String(apiKey || "").trim() || cfg.resend.apiKey;
       if (!key) {
@@ -11135,6 +11473,17 @@ app.post("/api/settings/test-extra", async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: redactSecrets(err.message, [String(apiKey || "")]) });
   }
+});
+app.get("/api/heygen/catalog", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  const cat2 = await fetchHeyGenLiveCatalog();
+  res.status(cat2.connected ? 200 : 400).json(cat2);
+});
+app.post("/api/heygen/catalog", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  const candidateKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : void 0;
+  const cat2 = await fetchHeyGenLiveCatalog(candidateKey || void 0);
+  res.status(cat2.connected ? 200 : 400).json(cat2);
 });
 registerChannelRoutes(app);
 app.get("/api/channels", (_req, res) => {

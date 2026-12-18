@@ -139,8 +139,10 @@ export async function verifyYouTube(accessToken: string): Promise<Verified & { c
         detail: subs !== undefined ? `ผู้ติดตาม ${Number(subs).toLocaleString('th-TH')} คน` : 'เชื่อมต่อช่อง YouTube แล้ว',
       };
     }
-    if (status === 200 && Array.isArray(data?.items) && data.items.length === 0) {
-      return fail('บัญชี Google นี้ยังไม่ได้สร้างช่อง YouTube กรุณาสร้างช่อง YouTube ก่อนแล้วเชื่อมต่อใหม่');
+    if (status === 200 && (!Array.isArray(data?.items) || data.items.length === 0)) {
+      return fail(
+        'ไม่พบช่อง YouTube ในบัญชีที่เลือก (หากช่องเป็น Brand Account ให้เลือกชื่อช่อง YouTube ในหน้าต่าง Google แทนอีเมล หรือกดสร้างช่องที่ youtube.com/create_channel ก่อนแล้วเชื่อมต่อใหม่)'
+      );
     }
     if (status === 401 || status === 403) {
       return fail('โทเค็น YouTube หมดอายุหรือยังไม่ได้เปิดสิทธิ์ YouTube Data API v3 กรุณาเชื่อมต่อใหม่');

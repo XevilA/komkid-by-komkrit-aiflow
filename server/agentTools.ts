@@ -17,6 +17,7 @@ import {
   generateRealImage,
   generateRealVideo,
   generateRealAudio,
+  generateHeyGenAvatarVideo,
   getSettingValue,
   isLocalFfmpegAvailable,
   stitchFlowScenesWithFfmpeg,
@@ -45,6 +46,7 @@ export interface Capabilities {
   llm: boolean;
   image: boolean;
   video: boolean;
+  heygen?: boolean;
   audio: boolean;
   webSearch: boolean;
   channels: { key: string; name: string }[];
@@ -57,6 +59,7 @@ export function getCapabilities(): Capabilities {
   );
   const openai = Boolean(getSettingValue('openai_api_key', 'OPENAI_API_KEY'));
   const eleven = Boolean(getSettingValue('elevenlabs_api_key', 'ELEVENLABS_API_KEY'));
+  const heygen = Boolean(getSettingValue('heygen_api_key', 'HEYGEN_API_KEY'));
   const vertex = Boolean(getSettingValue('vertex_project_id', 'GOOGLE_CLOUD_PROJECT'));
   const channels = (db
     .prepare(
@@ -68,7 +71,8 @@ export function getCapabilities(): Capabilities {
   return {
     llm: configuredProviderSet().size > 0,
     image: gemini || openai,
-    video: (gemini || vertex || (openai && isLocalFfmpegAvailable())) && !IS_SERVERLESS,
+    video: (gemini || vertex || heygen || (openai && isLocalFfmpegAvailable())) && !IS_SERVERLESS,
+    heygen,
     audio: gemini || openai || eleven,
     webSearch: gemini,
     channels,
@@ -893,45 +897,86 @@ ${BRAND_RULES}
         };
       }
       const made: { url: string; assetId: number | null; caption: string }[] = [];
-      for (let i = 0; i < clips.length; i++) {
-        const c = clips[i];
-        ctx.log(`ผลิตคลิป ${i + 1}/${clips.length}`);
-        const asset: any = await generateRealVideo({
-          prompt: `${c.visualPrompt}. Professional presenter-style educational explainer, natural light, no on-screen text.`,
-          aspectRatio: '16:9',
-          durationSec: c.durationSec,
-          resolution: '720p',
-          workflowId: ctx.project.workflowId,
-          thaiSummary: c.title,
-          reviewStatus: 'approved',
-        });
-        made.push({ url: asset.fileUrl, assetId: asset.id, caption: c.title });
-      }
       let voiceUrl = '';
       let voiceNote = '';
-      if (ctx.caps.audio) {
-        try {
-          const voice: any = await generateRealAudio({ text: clips.map((c) => c.narration).join(' '), workflowId: ctx.project.workflowId });
-          voiceUrl = voice.fileUrl;
-          ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
-        } catch (e) {
-          voiceNote = ` (สร้างเสียงบรรยายไม่สำเร็จ: ${(e as Error).message.slice(0, 80)})`;
-        }
-      } else voiceNote = ' (ยังไม่ได้ตั้งค่าคีย์สร้างเสียง จึงไม่มีเสียงบรรยาย)';
-
-      let master = made[0].url;
+      let master = '';
       let stitchNote = '';
-      if (made.length > 1) {
+
+      // Priority A: HeyGen Talking Avatar (renders Komkrit's real Talking Avatar speaking the Thai script)
+      if (ctx.caps.heygen) {
         try {
-          const st = await stitchFlowScenesWithFfmpeg({
-            sceneVideoUrls: made.map((m) => m.url),
+          const fullNarration = clips.map((c) => c.narration).filter(Boolean).join(' ');
+          const hasEleven = Boolean(getSettingValue('elevenlabs_api_key', 'ELEVENLABS_API_KEY'));
+          if (hasEleven) {
+            try {
+              ctx.log('สร้างเสียงพากย์ ElevenLabs สำหรับ HeyGen Avatar');
+              const voice: any = await generateRealAudio({
+                provider: 'elevenlabs',
+                text: fullNarration,
+                workflowId: ctx.project.workflowId,
+              });
+              voiceUrl = voice.fileUrl;
+              ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
+            } catch (e) {
+              voiceNote = ` (ใช้เสียงจาก HeyGen แทนเนื่องจาก ElevenLabs ไม่พร้อม: ${(e as Error).message.slice(0, 60)})`;
+            }
+          }
+          ctx.log('กำลังเรนเดอร์วิดีโอ Talking Avatar ด้วย HeyGen API v2');
+          const hgAsset: any = await generateHeyGenAvatarVideo({
+            script: fullNarration,
             aspectRatio: '16:9',
-            voiceoverAudioUrl: voiceUrl || undefined,
-            projectTitle: ctx.project.draft.title,
+            audioFileUrl: voiceUrl || undefined,
+            caption: true,
+            workflowId: ctx.project.workflowId,
+            thaiSummary: ctx.project.draft.title,
+            reviewStatus: 'approved',
           });
-          master = st.masterVideoUrl;
-        } catch (e) {
-          stitchNote = ` (ตัดต่อรวมไม่สำเร็จ ใช้คลิปแรกเป็นวิดีโอหลัก: ${(e as Error).message.slice(0, 80)})`;
+          master = hgAsset.fileUrl;
+          made.push({ url: hgAsset.fileUrl, assetId: hgAsset.id, caption: `HeyGen Avatar: ${ctx.project.draft.title}` });
+        } catch (hgErr) {
+          stitchNote = ` (HeyGen ไม่สำเร็จ จึงสลับใช้ระบบผลิตคลิปสำรอง: ${(hgErr as Error).message.slice(0, 80)})`;
+        }
+      }
+
+      // Priority B: Multi-scene Gemini Veo / OpenAI Visual Motion + FFmpeg stitcher
+      if (!master) {
+        for (let i = 0; i < clips.length; i++) {
+          const c = clips[i];
+          ctx.log(`ผลิตคลิป ${i + 1}/${clips.length}`);
+          const asset: any = await generateRealVideo({
+            prompt: `${c.visualPrompt}. Professional presenter-style educational explainer, natural light, no on-screen text.`,
+            aspectRatio: '16:9',
+            durationSec: c.durationSec,
+            resolution: '720p',
+            workflowId: ctx.project.workflowId,
+            thaiSummary: c.title,
+            reviewStatus: 'approved',
+          });
+          made.push({ url: asset.fileUrl, assetId: asset.id, caption: c.title });
+        }
+        if (ctx.caps.audio && !voiceUrl) {
+          try {
+            const voice: any = await generateRealAudio({ text: clips.map((c) => c.narration).join(' '), workflowId: ctx.project.workflowId });
+            voiceUrl = voice.fileUrl;
+            ctx.project.media.audio = { url: voice.fileUrl, assetId: voice.id };
+          } catch (e) {
+            voiceNote = ` (สร้างเสียงบรรยายไม่สำเร็จ: ${(e as Error).message.slice(0, 80)})`;
+          }
+        } else if (!voiceUrl) voiceNote = ' (ยังไม่ได้ตั้งค่าคีย์สร้างเสียง จึงไม่มีเสียงบรรยาย)';
+
+        master = made[0].url;
+        if (made.length > 1) {
+          try {
+            const st = await stitchFlowScenesWithFfmpeg({
+              sceneVideoUrls: made.map((m) => m.url),
+              aspectRatio: '16:9',
+              voiceoverAudioUrl: voiceUrl || undefined,
+              projectTitle: ctx.project.draft.title,
+            });
+            master = st.masterVideoUrl;
+          } catch (e) {
+            stitchNote = ` (ตัดต่อรวมไม่สำเร็จ ใช้คลิปแรกเป็นวิดีโอหลัก: ${(e as Error).message.slice(0, 80)})`;
+          }
         }
       }
 

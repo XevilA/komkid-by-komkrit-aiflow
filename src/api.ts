@@ -661,7 +661,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   testExtraService: (payload: {
-    service: 'elevenlabs' | 'resend';
+    service: 'elevenlabs' | 'resend' | 'heygen';
     apiKey?: string;
   }) =>
     request<{
@@ -672,6 +672,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getHeyGenCatalog: (apiKey?: string) =>
+    apiKey?.trim()
+      ? request<{
+          connected: boolean;
+          avatars: { id: string; name: string; type: 'avatar' | 'talking_photo'; previewImageUrl?: string; gender?: string }[];
+          voices: { id: string; name: string; language: string; gender?: string }[];
+          error?: string;
+        }>('/api/heygen/catalog', {
+          method: 'POST',
+          body: JSON.stringify({ apiKey: apiKey.trim() }),
+        })
+      : request<{
+          connected: boolean;
+          avatars: { id: string; name: string; type: 'avatar' | 'talking_photo'; previewImageUrl?: string; gender?: string }[];
+          voices: { id: string; name: string; language: string; gender?: string }[];
+          error?: string;
+        }>('/api/heygen/catalog'),
 
   // Omnichannel Publish & Distribute (8 Channels)
   getChannels: () => request<ChannelConfig[]>('/api/channels'),

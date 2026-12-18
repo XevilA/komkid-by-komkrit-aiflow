@@ -53,6 +53,7 @@ import {
   generateRealImage,
   generateRealVideo,
   generateRealAudio,
+  fetchHeyGenLiveCatalog,
   stitchFlowScenesWithFfmpeg,
   UPLOADS_ROOT,
 } from './mediaEngine.ts';
@@ -2574,11 +2575,15 @@ app.get('/api/settings/ai', (req, res) => {
     vertexVeoModel: cfg.vertexVeo.veoModel,
     hasVertexToken: Boolean(cfg.vertexVeo.accessToken),
     vertexTokenMasked: maskSecret(cfg.vertexVeo.accessToken),
-    // ElevenLabs & Resend
+    // ElevenLabs, HeyGen & Resend
     hasElevenlabsKey: Boolean(cfg.elevenlabs.apiKey),
     elevenlabsKeyMasked: maskSecret(cfg.elevenlabs.apiKey),
     elevenlabsModel: cfg.elevenlabs.model,
     elevenlabsVoiceId: cfg.elevenlabs.voiceId,
+    hasHeygenKey: Boolean(cfg.heygen.apiKey),
+    heygenKeyMasked: maskSecret(cfg.heygen.apiKey),
+    heygenAvatarId: cfg.heygen.avatarId,
+    heygenVoiceId: cfg.heygen.voiceId,
     hasResendKey: Boolean(cfg.resend.apiKey),
     resendKeyMasked: maskSecret(cfg.resend.apiKey),
     resendFromEmail: cfg.resend.fromEmail,
@@ -2638,6 +2643,10 @@ app.put('/api/settings/ai', (req, res) => {
   saveStr('elevenlabs_model', b.elevenlabsModel);
   saveStr('elevenlabs_voice_id', b.elevenlabsVoiceId);
 
+  saveSecret('heygen_api_key', b.heygenApiKey);
+  saveStr('heygen_avatar_id', b.heygenAvatarId);
+  saveStr('heygen_voice_id', b.heygenVoiceId);
+
   saveSecret('resend_api_key', b.resendApiKey);
   saveStr('resend_from_email', b.resendFromEmail);
 
@@ -2672,6 +2681,19 @@ app.post('/api/settings/test-provider', async (req, res) => {
   }
 });
 
+app.get('/api/heygen/catalog', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  const cat = await fetchHeyGenLiveCatalog();
+  res.status(cat.connected ? 200 : 400).json(cat);
+});
+
+app.post('/api/heygen/catalog', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  const candidateKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : undefined;
+  const cat = await fetchHeyGenLiveCatalog(candidateKey || undefined);
+  res.status(cat.connected ? 200 : 400).json(cat);
+});
+
 app.post('/api/settings/test-extra', async (req, res) => {
   const { service, apiKey } = req.body || {};
   try {
@@ -2698,6 +2720,26 @@ app.post('/api/settings/test-extra', async (req, res) => {
         ok: true,
         latencyMs: Date.now() - startedAt,
         detail: `เชื่อมต่อ ElevenLabs สำเร็จ (โควต้าตัวอักษร: ${quotaUsed}/${quotaLimit})`,
+      });
+      return;
+    }
+
+    if (service === 'heygen') {
+      const key = String(apiKey || '').trim() || cfg.heygen.apiKey;
+      if (!key) {
+        res.status(400).json({ error: 'กรุณาใส่ HeyGen API Key ก่อนทดสอบ' });
+        return;
+      }
+      const cat = await fetchHeyGenLiveCatalog(key);
+      if (!cat.connected) {
+        res.status(400).json({ error: cat.error || 'เชื่อมต่อ HeyGen API ไม่สำเร็จ (ตรวจสอบ API Key อีกครั้ง)' });
+        return;
+      }
+      const thaiVoices = cat.voices.filter((v) => /thai|^th\b/i.test(v.language)).length;
+      res.json({
+        ok: true,
+        latencyMs: Date.now() - startedAt,
+        detail: `เชื่อมต่อ HeyGen สำเร็จ (พบ Avatar ${cat.avatars.length} ตัว, เสียงทั้งหมด ${cat.voices.length} เสียง, ภาษาไทย ${thaiVoices} เสียง)`,
       });
       return;
     }
@@ -2731,6 +2773,19 @@ app.post('/api/settings/test-extra', async (req, res) => {
       .status(400)
       .json({ error: redactSecrets((err as Error).message, [String(apiKey || '')]) });
   }
+});
+
+app.get('/api/heygen/catalog', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  const cat = await fetchHeyGenLiveCatalog();
+  res.status(cat.connected ? 200 : 400).json(cat);
+});
+
+app.post('/api/heygen/catalog', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  const candidateKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : undefined;
+  const cat = await fetchHeyGenLiveCatalog(candidateKey || undefined);
+  res.status(cat.connected ? 200 : 400).json(cat);
 });
 
 // ============================================================================

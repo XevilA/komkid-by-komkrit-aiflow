@@ -471,6 +471,301 @@ async function generateRealImageOnce(params: {
 }
 
 // ============================================================================
+// 2A. REAL HEYGEN TALKING AVATAR API v2 (Komkrit Custom Avatar & Voices)
+// ============================================================================
+export interface HeyGenAvatarItem {
+  id: string;
+  name: string;
+  type: 'avatar' | 'talking_photo';
+  previewImageUrl?: string;
+  gender?: string;
+}
+
+export interface HeyGenVoiceItem {
+  id: string;
+  name: string;
+  language: string;
+  gender?: string;
+}
+
+export interface HeyGenCatalog {
+  connected: boolean;
+  avatars: HeyGenAvatarItem[];
+  voices: HeyGenVoiceItem[];
+  error?: string;
+}
+
+export async function fetchHeyGenLiveCatalog(apiKeyOverride?: string): Promise<HeyGenCatalog> {
+  const apiKey = apiKeyOverride?.trim() || getSettingValue('heygen_api_key', 'HEYGEN_API_KEY');
+  if (!apiKey) {
+    return { connected: false, avatars: [], voices: [] };
+  }
+
+  try {
+    const [avResp, voResp] = await Promise.all([
+      fetch('https://api.heygen.com/v2/avatars', {
+        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      }),
+      fetch('https://api.heygen.com/v2/voices', {
+        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      }),
+    ]);
+
+    const avJson = (await avResp.json().catch(() => ({}))) as any;
+    if (!avResp.ok) {
+      return {
+        connected: false,
+        avatars: [],
+        voices: [],
+        error: String(avJson?.error?.message || avJson?.message || `HeyGen API HTTP ${avResp.status}`),
+      };
+    }
+    const voJson = (await voResp.json().catch(() => ({}))) as any;
+
+    const avatars: HeyGenAvatarItem[] = [];
+    const talkingPhotos = Array.isArray(avJson?.data?.talking_photos) ? avJson.data.talking_photos : [];
+    for (const tp of talkingPhotos) {
+      if (!tp?.talking_photo_id) continue;
+      avatars.push({
+        id: `talking_photo:${String(tp.talking_photo_id)}`,
+        name: `${String(tp.talking_photo_name || tp.talking_photo_id)} (Talking Photo)`,
+        type: 'talking_photo',
+        previewImageUrl: tp.preview_image_url || undefined,
+      });
+    }
+    const videoAvatars = Array.isArray(avJson?.data?.avatars) ? avJson.data.avatars : [];
+    for (const av of videoAvatars) {
+      if (!av?.avatar_id) continue;
+      avatars.push({
+        id: String(av.avatar_id),
+        name: String(av.avatar_name || av.avatar_id),
+        type: 'avatar',
+        previewImageUrl: av.preview_image_url || undefined,
+        gender: av.gender || undefined,
+      });
+    }
+
+    const rawVoices = Array.isArray(voJson?.data?.voices) ? voJson.data.voices : [];
+    const voices: HeyGenVoiceItem[] = rawVoices
+      .filter((v: any) => v?.voice_id)
+      .map((v: any) => ({
+        id: String(v.voice_id),
+        name: String(v.name || v.voice_id),
+        language: String(v.language || 'Unknown'),
+        gender: v.gender || undefined,
+      }));
+    // Prioritize Thai and Multilingual voices at the top
+    voices.sort((a, b) => {
+      const rank = (lang: string) => (/thai|^th\b/i.test(lang) ? 2 : /multi/i.test(lang) ? 1 : 0);
+      return rank(b.language) - rank(a.language);
+    });
+
+    return { connected: true, avatars, voices };
+  } catch (err) {
+    return {
+      connected: false,
+      avatars: [],
+      voices: [],
+      error: (err as Error).message || 'เชื่อมต่อ HeyGen API ไม่สำเร็จ',
+    };
+  }
+}
+
+async function uploadAudioToHeyGen(localPath: string, apiKey: string): Promise<string | null> {
+  try {
+    const bytes = fs.readFileSync(localPath);
+    const ext = path.extname(localPath).toLowerCase();
+    const contentType = ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+    const resp = await fetch('https://upload.heygen.com/v1/asset', {
+      method: 'POST',
+      headers: {
+        'X-Api-Key': apiKey,
+        'Content-Type': contentType,
+      },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as any;
+    if (!resp.ok) return null;
+    return data?.data?.id ? String(data.data.id) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function generateHeyGenAvatarVideo(params: {
+  script: string;
+  aspectRatio?: '16:9' | '9:16';
+  avatarId?: string;
+  voiceId?: string;
+  audioFileUrl?: string;
+  backgroundColor?: string;
+  caption?: boolean;
+  workflowId?: number | null;
+  thaiSummary?: string;
+  reviewStatus?: 'pending_review' | 'approved';
+}) {
+  const apiKey = getSettingValue('heygen_api_key', 'HEYGEN_API_KEY');
+  if (!apiKey) {
+    throw new Error(
+      'ยังไม่ได้ตั้งค่า HeyGen API Key — กรุณาใส่คีย์ในเมนู "ตั้งค่าระบบ ▸ การเชื่อมต่อ API และรหัสผ่าน"'
+    );
+  }
+  const cleanScript = (params.script || '').trim();
+  if (!cleanScript && !params.audioFileUrl) {
+    throw new Error('กรุณาระบุบทพูดหรือไฟล์เสียงสำหรับให้ Avatar พูด');
+  }
+
+  let avatarId = (params.avatarId || getSettingValue('heygen_avatar_id', 'HEYGEN_AVATAR_ID') || '').trim();
+  let voiceId = (params.voiceId || getSettingValue('heygen_voice_id', 'HEYGEN_VOICE_ID') || '').trim();
+
+  // Auto-discover from live HeyGen account if avatar or voice is not explicitly pinned
+  if (!avatarId || (!voiceId && !params.audioFileUrl)) {
+    const cat = await fetchHeyGenLiveCatalog(apiKey);
+    if (!cat.connected) {
+      throw new Error(cat.error || 'ไม่สามารถดึงรายชื่อ Avatar จาก HeyGen API ได้');
+    }
+    if (!avatarId) {
+      if (cat.avatars.length === 0) {
+        throw new Error('ไม่พบ Avatar ในบัญชี HeyGen ของคุณ กรุณาสร้าง Avatar หรือ Talking Photo ใน HeyGen ก่อน');
+      }
+      avatarId = cat.avatars[0].id;
+    }
+    if (!voiceId && !params.audioFileUrl) {
+      if (cat.voices.length === 0) {
+        throw new Error('ไม่พบเสียงพากย์ในบัญชี HeyGen ของคุณ');
+      }
+      voiceId = cat.voices[0].id;
+    }
+  }
+
+  const isTalkingPhoto = avatarId.startsWith('talking_photo:');
+  const cleanAvatarId = isTalkingPhoto ? avatarId.slice('talking_photo:'.length) : avatarId;
+  const character = isTalkingPhoto
+    ? { type: 'talking_photo', talking_photo_id: cleanAvatarId }
+    : { type: 'avatar', avatar_id: cleanAvatarId, avatar_style: 'normal' };
+
+  // Prefer external cloned/TTS audio asset (e.g. ElevenLabs / OpenAI voice) when provided
+  let voiceObj: Record<string, any>;
+  if (params.audioFileUrl) {
+    const localAudio = await resolveLocalAssetPath(params.audioFileUrl);
+    const uploadedAssetId =
+      localAudio && fs.existsSync(localAudio) ? await uploadAudioToHeyGen(localAudio, apiKey) : null;
+    if (uploadedAssetId) {
+      voiceObj = { type: 'audio', audio_asset_id: uploadedAssetId };
+    } else if (/^https:\/\//i.test(params.audioFileUrl)) {
+      voiceObj = { type: 'audio', audio_url: params.audioFileUrl };
+    } else {
+      voiceObj = {
+        type: 'text',
+        input_text: cleanScript.slice(0, 4800),
+        voice_id: voiceId,
+        speed: 1.0,
+      };
+    }
+  } else {
+    voiceObj = {
+      type: 'text',
+      input_text: cleanScript.slice(0, 4800),
+      voice_id: voiceId,
+      speed: 1.0,
+    };
+  }
+
+  const aspectRatio = params.aspectRatio || '16:9';
+  const dimension = aspectRatio === '9:16' ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
+
+  const createResp = await fetch('https://api.heygen.com/v2/video/generate', {
+    method: 'POST',
+    headers: {
+      'X-Api-Key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      video_inputs: [
+        {
+          character,
+          voice: voiceObj,
+          background: {
+            type: 'color',
+            value: params.backgroundColor || '#0c203b',
+          },
+        },
+      ],
+      dimension,
+      caption: Boolean(params.caption),
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const createJson = (await createResp.json().catch(() => ({}))) as any;
+  const videoId = createJson?.data?.video_id;
+  if (!createResp.ok || !videoId) {
+    throw new Error(
+      `HeyGen Generate Error (HTTP ${createResp.status}): ${String(
+        createJson?.error?.message || createJson?.message || JSON.stringify(createJson).slice(0, 200)
+      )}`
+    );
+  }
+
+  // Poll until completed (up to ~6 minutes on VPS; 45s on serverless)
+  const maxPolls = IS_SERVERLESS ? 8 : 72;
+  let finalVideoUrl = '';
+  for (let i = 0; i < maxPolls; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const stResp = await fetch(
+      `https://api.heygen.com/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`,
+      {
+        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      }
+    );
+    const stJson = (await stResp.json().catch(() => ({}))) as any;
+    const status = String(stJson?.data?.status || '');
+    if (status === 'completed' && stJson?.data?.video_url) {
+      finalVideoUrl = String(stJson.data.video_url);
+      break;
+    }
+    if (status === 'failed') {
+      throw new Error(
+        `HeyGen เรนเดอร์วิดีโอไม่สำเร็จ: ${String(
+          stJson?.data?.error?.message || stJson?.data?.error || 'unknown error'
+        )}`
+      );
+    }
+  }
+
+  if (!finalVideoUrl) {
+    throw new Error(
+      `HeyGen กำลังเรนเดอร์วิดีโอนานเกินเวลาที่กำหนด (Video ID: ${videoId}) — กรุณาตรวจสอบใน HeyGen Dashboard หรือลองใหม่อีกครั้ง`
+    );
+  }
+
+  const dlResp = await fetch(finalVideoUrl, { signal: AbortSignal.timeout(90_000) });
+  if (!dlResp.ok) {
+    throw new Error(`ดาวน์โหลดวิดีโอจาก HeyGen ไม่สำเร็จ (HTTP ${dlResp.status})`);
+  }
+  const mp4Bytes = Buffer.from(await dlResp.arrayBuffer());
+  const filename = `heygen-avatar-${Date.now()}-${Math.round(Math.random() * 1e4)}.mp4`;
+  fs.writeFileSync(path.join(VIDEOS_DIR, filename), mp4Bytes);
+
+  return await recordMediaAsset({
+    mediaType: 'video',
+    provider: 'heygen',
+    model: `heygen:${cleanAvatarId}`,
+    prompt: (cleanScript || params.thaiSummary || 'HeyGen Avatar Video').slice(0, 600),
+    fileUrl: `/uploads/videos/${filename}`,
+    mimeType: 'video/mp4',
+    aspectRatio,
+    workflowId: params.workflowId ?? null,
+    thaiSummary: params.thaiSummary,
+    reviewStatus: params.reviewStatus,
+  });
+}
+
+// ============================================================================
 // 2. REAL GOOGLE VEO & GEMINI OMNI 1.1 FLASH VIDEO GENERATION
 // ============================================================================
 async function getVertexAccessToken(): Promise<string> {
@@ -544,9 +839,36 @@ export async function generateRealVideo(params: {
     getSettingValue('gemini_api_key', 'GEMINI_API_KEY') ||
     getSettingValue('gemini_api_key', 'GOOGLE_API_KEY');
   const openaiKey = getSettingValue('openai_api_key', 'OPENAI_API_KEY');
+  const heygenKey = getSettingValue('heygen_api_key', 'HEYGEN_API_KEY');
 
   const aspectRatio = params.aspectRatio || '16:9';
   const durationSec = Math.min(10, Math.max(3, Math.round(Number(params.durationSec) || 6)));
+
+  // HeyGen Talking Avatar Video (explicit engine='heygen' or 'heygen:<avatarId>')
+  if (params.engine === 'heygen' || params.engine?.startsWith('heygen:')) {
+    const explicitAvatar = params.engine.startsWith('heygen:')
+      ? params.engine.slice('heygen:'.length)
+      : undefined;
+    return await generateHeyGenAvatarVideo({
+      script: prompt,
+      aspectRatio,
+      avatarId: explicitAvatar,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus || 'approved',
+    });
+  }
+
+  // Fallback to HeyGen automatically when no Gemini/Vertex/OpenAI-FFmpeg is available
+  if (!geminiKey && (!projectId || !accessToken) && !openaiKey && heygenKey) {
+    return await generateHeyGenAvatarVideo({
+      script: prompt,
+      aspectRatio,
+      workflowId: params.workflowId ?? null,
+      thaiSummary: params.thaiSummary,
+      reviewStatus: params.reviewStatus || 'approved',
+    });
+  }
 
   // Real OpenAI Visual Motion Video Pipeline (OpenAI AI Image + FFmpeg Ken Burns HD MP4)
   // Used automatically when OpenAI is configured on VPS with FFmpeg (or explicitly requested).

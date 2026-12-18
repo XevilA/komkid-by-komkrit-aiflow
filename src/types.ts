@@ -417,11 +417,15 @@ export interface AiEngineSettings {
   vertexVeoModel: string;
   hasVertexToken: boolean;
   vertexTokenMasked: string;
-  // ElevenLabs & Resend
+  // ElevenLabs, HeyGen & Resend
   hasElevenlabsKey: boolean;
   elevenlabsKeyMasked: string;
   elevenlabsModel?: string;
   elevenlabsVoiceId: string;
+  hasHeygenKey?: boolean;
+  heygenKeyMasked?: string;
+  heygenAvatarId?: string;
+  heygenVoiceId?: string;
   hasResendKey: boolean;
   resendKeyMasked: string;
   resendFromEmail: string;
@@ -836,6 +840,7 @@ export interface WsCapabilities {
   llm: boolean;
   image: boolean;
   video: boolean;
+  heygen?: boolean;
   audio: boolean;
   webSearch: boolean;
   channels: { key: string; name: string }[];
