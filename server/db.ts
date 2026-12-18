@@ -38,6 +38,7 @@ function applyPragmas(database: DatabaseSync) {
     PRAGMA journal_mode = ${IS_SERVERLESS ? 'DELETE' : 'MEMORY'};
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 10000;
   `);
 }
 

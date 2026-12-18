@@ -333,6 +333,7 @@ function applyPragmas(database) {
     PRAGMA journal_mode = ${IS_SERVERLESS ? "DELETE" : "MEMORY"};
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 10000;
   `);
 }
 applyPragmas(db);
@@ -7982,8 +7983,10 @@ var MAX_CALLS_PER_STEP = 5;
 var TIME_BUDGET_MS = IS_SERVERLESS ? 5e4 : 12 * 6e4;
 var running2 = /* @__PURE__ */ new Map();
 var isProjectRunning = (id) => running2.has(id);
+var getRunningProjectIds = () => Array.from(running2.keys());
+var getRunningStartedAt = (id) => running2.get(id) ?? null;
 var recentRuns = [];
-var MAX_RUNS_PER_HOUR = Number(process.env.AGENT_MAX_RUNS_PER_HOUR) || 60;
+var MAX_RUNS_PER_HOUR = Number(process.env.AGENT_MAX_RUNS_PER_HOUR) || 120;
 function allowRun() {
   const cutoff = Date.now() - 36e5;
   while (recentRuns.length && recentRuns[0] < cutoff) recentRuns.shift();
@@ -8520,7 +8523,16 @@ function registerWorkspaceRoutes(app2) {
     res.json(getCapabilities());
   });
   app2.get("/api/workspaces", (_req, res) => {
-    res.json({ workspaces: listProjects(60), capabilities: getCapabilities() });
+    const workspaces = listProjects(60).map((w) => ({
+      ...w,
+      running: isProjectRunning(w.id),
+      runningSince: getRunningStartedAt(w.id)
+    }));
+    res.json({
+      workspaces,
+      runningCount: getRunningProjectIds().length,
+      capabilities: getCapabilities()
+    });
   });
   app2.post("/api/workspaces", (req, res) => {
     try {

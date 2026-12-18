@@ -15,7 +15,7 @@ import {
   saveProject,
   type Category,
 } from './workspaces.ts';
-import { confirmAction, isProjectRunning, publishProject, runCeo, runAutopilot, hasPublishIntent } from './ceoAgent.ts';
+import { confirmAction, getRunningProjectIds, getRunningStartedAt, isProjectRunning, publishProject, runCeo, runAutopilot, hasPublishIntent } from './ceoAgent.ts';
 import { getCapabilities } from './agentTools.ts';
 import { validateSlug } from './slug.ts';
 import type { LlmProviderId } from './aiEngine.ts';
@@ -47,7 +47,16 @@ export function registerWorkspaceRoutes(app: Express) {
   });
 
   app.get('/api/workspaces', (_req, res) => {
-    res.json({ workspaces: listProjects(60), capabilities: getCapabilities() });
+    const workspaces = listProjects(60).map((w) => ({
+      ...w,
+      running: isProjectRunning(w.id),
+      runningSince: getRunningStartedAt(w.id),
+    }));
+    res.json({
+      workspaces,
+      runningCount: getRunningProjectIds().length,
+      capabilities: getCapabilities(),
+    });
   });
 
   app.post('/api/workspaces', (req, res) => {

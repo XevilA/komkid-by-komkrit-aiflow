@@ -35,10 +35,12 @@ const TIME_BUDGET_MS = IS_SERVERLESS ? 50_000 : 12 * 60_000;
 
 const running = new Map<number, number>();
 export const isProjectRunning = (id: number) => running.has(id);
+export const getRunningProjectIds = (): number[] => Array.from(running.keys());
+export const getRunningStartedAt = (id: number): number | null => running.get(id) ?? null;
 
 // --- run limiter: agents spend real money, so a runaway client must not loop ----
 const recentRuns: number[] = [];
-const MAX_RUNS_PER_HOUR = Number(process.env.AGENT_MAX_RUNS_PER_HOUR) || 60;
+const MAX_RUNS_PER_HOUR = Number(process.env.AGENT_MAX_RUNS_PER_HOUR) || 120;
 function allowRun(): boolean {
   const cutoff = Date.now() - 3600_000;
   while (recentRuns.length && recentRuns[0] < cutoff) recentRuns.shift();

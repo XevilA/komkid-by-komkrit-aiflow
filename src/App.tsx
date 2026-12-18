@@ -24,9 +24,22 @@ export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'public' | 'admin'>(() =>
     isUrlAdminRoute() ? 'admin' : 'public'
   );
-  const [adminMenu, setAdminMenu] = useState<string>(() =>
-    new URLSearchParams(window.location.search).get('connect') ? 'settings' : 'posts'
-  );
+  const [adminMenu, setAdminMenuState] = useState<string>(() => {
+    if (new URLSearchParams(window.location.search).get('connect')) return 'settings';
+    try {
+      return sessionStorage.getItem('komkid_admin_menu') || 'posts';
+    } catch {
+      return 'posts';
+    }
+  });
+  const setAdminMenu = useCallback((menu: string) => {
+    setAdminMenuState(menu);
+    try {
+      sessionStorage.setItem('komkid_admin_menu', menu);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [adminUsername, setAdminUsername] = useState<string>('');
   const [authChecked, setAuthChecked] = useState<boolean>(false);
 

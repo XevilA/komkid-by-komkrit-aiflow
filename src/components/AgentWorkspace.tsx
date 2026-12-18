@@ -21,6 +21,10 @@ interface Props {
   onRefreshAll: () => Promise<void>;
   onOpenSettings: () => void;
   onPreviewPost: (postId: number) => void;
+  /** Whether the CEO Agent tab is currently visible (component stays mounted in background). */
+  isVisible?: boolean;
+  /** Reports total number of concurrently running CEO chats to AdminLayout. */
+  onRunningCountChange?: (count: number) => void;
 }
 
 const AGENT_LABEL: Record<string, string> = {
@@ -87,6 +91,8 @@ export const AgentWorkspace: React.FC<Props> = ({
   onRefreshAll,
   onOpenSettings,
   onPreviewPost,
+  isVisible = true,
+  onRunningCountChange,
 }) => {
   const [list, setList] = useState<WsListItem[]>([]);
   const [caps, setCaps] = useState<WsCapabilities | null>(null);
@@ -140,17 +146,25 @@ export const AgentWorkspace: React.FC<Props> = ({
   });
   const dirtyRef = useRef(false);
   const lastEventId = useRef(0);
+  const activeIdRef = useRef<number | null>(null);
+  const initializedRef = useRef(false);
+  const prevRunningIdsRef = useRef<Set<number>>(new Set());
+  const draftInputsRef = useRef<Record<string, string>>({});
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const requestRef = useRef(request);
+  requestRef.current = request;
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const uploadKind = useRef<'cover' | 'video' | 'audio'>('cover');
 
-  const loadList = useCallback(async () => {
+  const persistActiveId = useCallback((id: number | null) => {
+    activeIdRef.current = id;
     try {
-      const res = await api.listWorkspaces();
-      setList(res.workspaces);
-      setCaps(res.capabilities);
-    } catch (e) {
-      setError((e as Error).message);
+      if (id !== null) localStorage.setItem('komkid_active_workspace_id', String(id));
+      else localStorage.removeItem('komkid_active_workspace_id');
+    } catch {
+      /* storage unavailable */
     }
   }, []);
 
@@ -178,24 +192,102 @@ export const AgentWorkspace: React.FC<Props> = ({
 
   const openWorkspace = useCallback(
     async (id: number) => {
+      draftInputsRef.current[String(activeIdRef.current ?? 'new')] = inputRef.current;
       setError('');
       dirtyRef.current = false;
       lastEventId.current = 0;
+      persistActiveId(id);
       setActiveId(id);
+      setRunning(false);
+      setInput(draftInputsRef.current[String(id)] || '');
       try {
         const snap = await api.getWorkspace(id, 0);
+        if (activeIdRef.current !== id) return;
         applySnapshot(snap, true);
         setSaveState('saved');
       } catch (e) {
-        setError((e as Error).message);
+        if (activeIdRef.current === id) setError((e as Error).message);
       }
     },
-    [applySnapshot]
+    [applySnapshot, persistActiveId]
   );
+
+  const loadList = useCallback(async () => {
+    try {
+      const res = await api.listWorkspaces();
+      setList(res.workspaces);
+      setCaps(res.capabilities);
+
+      const nowRunning = new Set(res.workspaces.filter((w) => w.running).map((w) => w.id));
+      let anyFinished = false;
+      for (const prevId of prevRunningIdsRef.current) {
+        if (!nowRunning.has(prevId)) anyFinished = true;
+      }
+      prevRunningIdsRef.current = nowRunning;
+
+      if (anyFinished) {
+        void onRefreshAll();
+        const cur = activeIdRef.current;
+        if (cur !== null && !nowRunning.has(cur)) {
+          api
+            .getWorkspace(cur, lastEventId.current)
+            .then((snap) => {
+              if (activeIdRef.current === cur) applySnapshot(snap);
+            })
+            .catch(() => {});
+        }
+      }
+
+      // Auto-restore the last active chat (or any currently running chat) on first mount
+      if (!initializedRef.current) {
+        initializedRef.current = true;
+        if (activeIdRef.current === null && !requestRef.current) {
+          let savedId: number | null = null;
+          try {
+            const raw = localStorage.getItem('komkid_active_workspace_id');
+            if (raw && /^\d+$/.test(raw)) savedId = Number(raw);
+          } catch {
+            /* ignore */
+          }
+          const target =
+            (savedId !== null && res.workspaces.find((w) => w.id === savedId)) ||
+            res.workspaces.find((w) => w.running);
+          if (target) {
+            void openWorkspace(target.id);
+          }
+        }
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [applySnapshot, onRefreshAll, openWorkspace]);
 
   useEffect(() => {
     loadList();
   }, [loadList]);
+
+  // Report total concurrently running chats to AdminLayout (sidebar + header badge)
+  const runningWorkspaces = useMemo(() => {
+    const map = new Map<number, WsListItem>();
+    for (const w of list) {
+      if (w.running) map.set(w.id, w);
+    }
+    if (running && activeId !== null && !map.has(activeId)) {
+      const existing = list.find((w) => w.id === activeId);
+      if (existing) map.set(activeId, { ...existing, running: true });
+    }
+    return Array.from(map.values());
+  }, [list, running, activeId]);
+
+  const totalRunningCount = useMemo(() => {
+    const ids = new Set(list.filter((w) => w.running).map((w) => w.id));
+    if (running && activeId !== null) ids.add(activeId);
+    return ids.size;
+  }, [list, running, activeId]);
+
+  useEffect(() => {
+    onRunningCountChange?.(totalRunningCount);
+  }, [totalRunningCount, onRunningCountChange]);
 
   // open from other screens (edit a post with the CEO, continue a campaign)
   useEffect(() => {
@@ -215,16 +307,27 @@ export const AgentWorkspace: React.FC<Props> = ({
     })();
   }, [request]);
 
-  // while the team works, follow its progress
+  // Background poller for ALL concurrently running chats (keeps running even on other tabs)
+  useEffect(() => {
+    if (totalRunningCount === 0) return;
+    const t = setInterval(() => {
+      void loadList();
+    }, 2500);
+    return () => clearInterval(t);
+  }, [totalRunningCount, loadList]);
+
+  // while the currently viewed chat is running, follow its live step-by-step events
   useEffect(() => {
     if (!running || activeId === null) return;
+    const polledId = activeId;
     const t = setInterval(async () => {
       try {
-        const snap = await api.getWorkspace(activeId, lastEventId.current);
+        const snap = await api.getWorkspace(polledId, lastEventId.current);
+        if (activeIdRef.current !== polledId) return;
         applySnapshot(snap);
         if (!snap.running) {
-          loadList();
-          onRefreshAll();
+          void loadList();
+          void onRefreshAll();
         }
       } catch {
         /* transient network error: keep polling */
@@ -234,8 +337,10 @@ export const AgentWorkspace: React.FC<Props> = ({
   }, [running, activeId, applySnapshot, loadList, onRefreshAll]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [events.length, running]);
+    if (isVisible) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [events.length, running, isVisible]);
 
   // auto-save manual edits
   useEffect(() => {
@@ -276,9 +381,10 @@ export const AgentWorkspace: React.FC<Props> = ({
   const ensureWorkspace = async (brief: string): Promise<number> => {
     if (activeId !== null) return activeId;
     const snap = await api.createWorkspace({ brief });
-    await loadList();
+    persistActiveId(snap.project.id);
     setActiveId(snap.project.id);
     applySnapshot(snap, true);
+    void loadList();
     return snap.project.id;
   };
 
@@ -296,6 +402,8 @@ export const AgentWorkspace: React.FC<Props> = ({
         dirtyRef.current = false;
       }
       const id = await ensureWorkspace(message);
+      draftInputsRef.current[String(id)] = '';
+      draftInputsRef.current['new'] = '';
       setInput('');
       // First instruction of a piece of work: the CEO runs the whole workflow by itself.
       // Follow-ups ("make it shorter", "publish it") are handled conversationally.
@@ -310,9 +418,11 @@ export const AgentWorkspace: React.FC<Props> = ({
             channels: opts.channels && opts.publish ? 'all' : undefined,
           })
         : await api.sendWorkspaceMessage(id, message);
-      applySnapshot(snap);
+      if (activeIdRef.current === id) {
+        applySnapshot(snap);
+      }
+      void loadList();
       if (!snap.running) {
-        void loadList();
         void onRefreshAll();
       }
       setMobileView('chat');
@@ -324,13 +434,26 @@ export const AgentWorkspace: React.FC<Props> = ({
   };
 
   const startNew = async () => {
+    draftInputsRef.current[String(activeIdRef.current ?? 'new')] = input;
+    persistActiveId(null);
     setActiveId(null);
     setProject(null);
+    setFlow([]);
     setEvents([]);
     setRunning(false);
     dirtyRef.current = false;
     lastEventId.current = 0;
-    setInput('');
+    setForm({
+      title: '',
+      subtitle: '',
+      excerpt: '',
+      content: '',
+      slug: '',
+      category: 'education',
+      contentType: 'article',
+      tags: '',
+    });
+    setInput(draftInputsRef.current['new'] || '');
     setError('');
   };
 
@@ -475,27 +598,76 @@ export const AgentWorkspace: React.FC<Props> = ({
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(22rem,0.9fr)_minmax(0,1.3fr)]">
         {/* ------------------------------------------------ conversation */}
         <Card className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-h-0 flex-col lg:flex`}>
-          <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3">
-            <Select
-              aria-label="เลือกงาน"
-              value={activeId ?? ''}
-              onChange={(e) => (e.target.value ? openWorkspace(Number(e.target.value)) : startNew())}
-              className="flex-1"
-            >
-              <option value="">งานใหม่</option>
-              {list.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {(w.title || w.brief || `งาน #${w.id}`).slice(0, 48)} ({STATUS_TEXT[w.status].text})
-                </option>
-              ))}
-            </Select>
-            <Button size="sm" onClick={startNew} title="เริ่มงานใหม่">
-              <Plus className="h-3.5 w-3.5" /> ใหม่
-            </Button>
-            {activeId !== null && (
-              <Button size="sm" variant="ghost" onClick={() => setDeleteOpen(true)} aria-label="ลบงานนี้" title="ลบงานนี้">
-                <Trash2 className="h-3.5 w-3.5" />
+          <div className="border-b border-slate-200 px-4 py-3 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Select
+                aria-label="เลือกงาน"
+                value={activeId ?? ''}
+                onChange={(e) => (e.target.value ? openWorkspace(Number(e.target.value)) : startNew())}
+                className="flex-1"
+              >
+                <option value="">+ แชทใหม่ (สั่งงานขนานได้)</option>
+                {list.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.running ? '[กำลังทำ] ' : ''}
+                    {(w.title || w.brief || `งาน #${w.id}`).slice(0, 46)} ({STATUS_TEXT[w.status].text})
+                  </option>
+                ))}
+              </Select>
+              <Button size="sm" onClick={startNew} title="เปิดแชทใหม่เพื่อสั่งงานพร้อมกันหลายแชท">
+                <Plus className="h-3.5 w-3.5" /> แชทใหม่
               </Button>
+              {activeId !== null && (
+                <Button size="sm" variant="ghost" onClick={() => setDeleteOpen(true)} aria-label="ลบงานนี้" title="ลบงานนี้">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+
+            {/* Parallel Multi-Chat Switcher Bar */}
+            {(runningWorkspaces.length > 0 || list.length > 0) && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                {runningWorkspaces.length > 0 && (
+                  <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                    รันอยู่ {runningWorkspaces.length} แชท
+                  </span>
+                )}
+                {Array.from(
+                  new Map([
+                    ...runningWorkspaces.map((w) => [w.id, w] as const),
+                    ...list.slice(0, 5).map((w) => [w.id, w] as const),
+                  ]).values()
+                ).map((w) => {
+                  const isCurrent = activeId === w.id;
+                  const isBusy = Boolean(w.running || (isCurrent && running));
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => openWorkspace(w.id)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition cursor-pointer max-w-[11rem] ${
+                        isCurrent
+                          ? 'border-brand-600 bg-brand-50 text-brand-900'
+                          : isBusy
+                          ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-50'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                      }`}
+                      title={w.title || w.brief || `งาน #${w.id}`}
+                    >
+                      {isBusy ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-600" />
+                      ) : (
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            w.status === 'published' ? 'bg-emerald-500' : 'bg-slate-300'
+                          }`}
+                        />
+                      )}
+                      <span className="truncate">{(w.title || w.brief || `งาน #${w.id}`).slice(0, 22)}</span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 
@@ -592,9 +764,18 @@ export const AgentWorkspace: React.FC<Props> = ({
             })}
 
             {running && (
-              <div className="flex items-center gap-2 text-sm text-slate-600">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>ทีมกำลังทำงาน: {lastAction}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-sm text-emerald-900">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-600" />
+                  <span>ทีมกำลังทำงาน: {lastAction}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={startNew}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-0.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" /> เปิดแชทใหม่รันพร้อมกัน
+                </button>
               </div>
             )}
             <div ref={chatEndRef} />

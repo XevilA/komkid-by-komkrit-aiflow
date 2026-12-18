@@ -834,6 +834,8 @@ export interface WsListItem {
   hasVideo: boolean;
   hasAudio: boolean;
   wordCount: number;
+  running?: boolean;
+  runningSince?: number | null;
 }
 
 export interface WsCapabilities {

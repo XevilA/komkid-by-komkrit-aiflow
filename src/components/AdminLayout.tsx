@@ -26,6 +26,7 @@ import {
   Plus,
   Building2,
   BookOpen,
+  Loader2,
 } from 'lucide-react';
 import {
   AiEngineSettings,
@@ -124,6 +125,7 @@ export const AdminLayout: React.FC<Props> = ({
   const [mediaHandoff, setMediaHandoff] = useState<MediaAgentHandoff | null>(null);
   const [workspaceRequest, setWorkspaceRequest] = useState<{ kind: 'post' | 'workflow'; id: number } | null>(null);
   const [prefillNewPost, setPrefillNewPost] = useState<Partial<Post> | null>(null);
+  const [runningCeoCount, setRunningCeoCount] = useState(0);
 
   const toggleDesktopMenu = useCallback((next?: boolean) => {
     setDesktopMenuCollapsed((prev) => {
@@ -368,8 +370,16 @@ export const AdminLayout: React.FC<Props> = ({
                     <span className="text-brand-200">{m.icon}</span>
                     {m.shortLabel}
                   </span>
-                  {typeof m.badge === 'number' && m.badge > 0 && (
-                    <span className="text-xs tabular-nums text-brand-200">{m.badge}</span>
+                  {m.id === 'ai-chat' && runningCeoCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium tabular-nums text-emerald-200 ring-1 ring-emerald-400/40">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {runningCeoCount}
+                    </span>
+                  ) : (
+                    typeof m.badge === 'number' &&
+                    m.badge > 0 && (
+                      <span className="text-xs tabular-nums text-brand-200">{m.badge}</span>
+                    )
                   )}
                 </button>
               );
@@ -456,6 +466,17 @@ export const AdminLayout: React.FC<Props> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {runningCeoCount > 0 && normalizedMenu !== 'ai-chat' && (
+              <button
+                type="button"
+                onClick={() => setActiveMenu('ai-chat')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                title="คลิกเพื่อกลับไปดูงาน CEO Agent ที่กำลังทำอยู่"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                <span>CEO กำลังทำ {runningCeoCount} งาน</span>
+              </button>
+            )}
             {aiStatus && (
               <button
                 type="button"
@@ -603,16 +624,18 @@ export const AdminLayout: React.FC<Props> = ({
             </>
           )}
 
-          {/* 2. AI CO-WORK & CHAT WORKSPACE */}
-          {normalizedMenu === 'ai-chat' && (
+          {/* 2. AI CO-WORK & CHAT WORKSPACE (Kept mounted so switching menus never interrupts or loses active chats) */}
+          <div className={normalizedMenu === 'ai-chat' ? 'block' : 'hidden'}>
             <AgentWorkspace
+              isVisible={normalizedMenu === 'ai-chat'}
               request={workspaceRequest}
               onRequestHandled={() => setWorkspaceRequest(null)}
               onRefreshAll={onRefreshAll}
               onOpenSettings={() => openSettingsSection('api_keys')}
               onPreviewPost={onPreviewPost}
+              onRunningCountChange={setRunningCeoCount}
             />
-          )}
+          </div>
 
           {/* 3. AI MEDIA & VIDEO PRODUCTION STUDIO */}
           {normalizedMenu === 'media-gen' && (
@@ -846,8 +869,13 @@ export const AdminLayout: React.FC<Props> = ({
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                <span className={active ? 'text-slate-900' : 'text-slate-400'}>
+                <span className={`relative ${active ? 'text-slate-900' : 'text-slate-400'}`}>
                   {m.icon}
+                  {m.id === 'ai-chat' && runningCeoCount > 0 && (
+                    <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
+                      {runningCeoCount}
+                    </span>
+                  )}
                 </span>
                 <span className="truncate max-w-[76px] sm:max-w-none">{m.shortLabel}</span>
               </button>
