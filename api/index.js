@@ -1460,7 +1460,17 @@ async function fetchClaudeLiveCatalog(apiKeyOverride, forceRefresh = false) {
       );
     }
     const list = Array.isArray(data?.data) ? data.data : [];
+    const claudeFamilyRank = (id) => {
+      const lower = id.toLowerCase();
+      if (/sonnet/.test(lower)) return 3;
+      if (/opus/.test(lower)) return 2;
+      if (/haiku/.test(lower)) return 1;
+      return 0;
+    };
     list.sort((a, b) => {
+      const ra = claudeFamilyRank(String(a?.id || ""));
+      const rb = claudeFamilyRank(String(b?.id || ""));
+      if (ra !== rb) return rb - ra;
       const ta = Date.parse(String(a?.created_at || "")) || 0;
       const tb = Date.parse(String(b?.created_at || "")) || 0;
       return tb - ta;
@@ -3558,7 +3568,7 @@ ${m.content}` : m.content
     const model = await pickTextModel("claude", params, cfg.claude.model, apiKey);
     const body = {
       model,
-      max_tokens: 8192,
+      max_tokens: 16e3,
       messages: params.messages.map((m) => ({
         role: m.role,
         content: m.content
@@ -3595,7 +3605,7 @@ ${m.content}` : m.content
         continue;
       }
       if (/max_tokens/i.test(errMsg) && body.max_tokens > 4096) {
-        body.max_tokens = 4096;
+        body.max_tokens = body.max_tokens > 8192 ? 8192 : 4096;
         continue;
       }
       throw new Error(errMsg || `Anthropic Claude API Error (HTTP ${resp.status})`);
@@ -3669,7 +3679,7 @@ ${m.content}` : m.content
         continue;
       }
       if (/max_tokens/i.test(errMsg) && body.max_tokens > 4096) {
-        body.max_tokens = 4096;
+        body.max_tokens = body.max_tokens > 8192 ? 8192 : 4096;
         continue;
       }
       throw new Error(errMsg || `DeepSeek API Error (HTTP ${resp.status})`);
@@ -4111,18 +4121,61 @@ async function callRealLlm(params) {
     throw err;
   }
 }
-function extractStrictJson(rawText) {
-  const cleaned = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const firstBrace = cleaned.indexOf("{");
-    const lastBrace = cleaned.lastIndexOf("}");
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+function sanitizeJsonControlChars(src) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "	") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
     }
-    throw new Error("\u0E42\u0E21\u0E40\u0E14\u0E25 AI \u0E15\u0E2D\u0E1A\u0E01\u0E25\u0E31\u0E1A\u0E44\u0E21\u0E48\u0E43\u0E0A\u0E48\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A JSON \u0E17\u0E35\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E2A\u0E31\u0E48\u0E07\u0E07\u0E32\u0E19\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07");
   }
+  return out;
+}
+function extractStrictJson(rawText) {
+  const fencedMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const cleaned = (fencedMatch ? fencedMatch[1] : rawText).replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
+  const tryParse = (candidate) => {
+    try {
+      return { ok: true, value: JSON.parse(candidate) };
+    } catch {
+      try {
+        return { ok: true, value: JSON.parse(sanitizeJsonControlChars(candidate)) };
+      } catch {
+        return { ok: false };
+      }
+    }
+  };
+  const direct = tryParse(cleaned);
+  if (direct.ok) return direct.value;
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const sliced = tryParse(cleaned.slice(firstBrace, lastBrace + 1));
+    if (sliced.ok) return sliced.value;
+  }
+  throw new Error("\u0E42\u0E21\u0E40\u0E14\u0E25 AI \u0E15\u0E2D\u0E1A\u0E01\u0E25\u0E31\u0E1A\u0E44\u0E21\u0E48\u0E43\u0E0A\u0E48\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A JSON \u0E17\u0E35\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E2A\u0E31\u0E48\u0E07\u0E07\u0E32\u0E19\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07");
 }
 async function testProviderConnection(params) {
   const res = await callRealLlm({
@@ -6383,7 +6436,7 @@ function getCapabilities() {
 }
 var BRAND_RULES = `\u0E19\u0E49\u0E33\u0E40\u0E2A\u0E35\u0E22\u0E07: \u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22\u0E2A\u0E38\u0E20\u0E32\u0E1E \u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19 \u0E40\u0E1B\u0E47\u0E19\u0E17\u0E32\u0E07\u0E01\u0E32\u0E23\u0E41\u0E15\u0E48\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07\u0E07\u0E48\u0E32\u0E22 \u0E40\u0E19\u0E49\u0E19\u0E2A\u0E32\u0E23\u0E30\u0E41\u0E25\u0E30\u0E15\u0E31\u0E27\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E08\u0E23\u0E34\u0E07
 \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49\u0E2D\u0E35\u0E42\u0E21\u0E08\u0E34 \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49\u0E20\u0E32\u0E29\u0E32\u0E42\u0E06\u0E29\u0E13\u0E32\u0E40\u0E01\u0E34\u0E19\u0E08\u0E23\u0E34\u0E07 \u0E2B\u0E49\u0E32\u0E21\u0E41\u0E15\u0E48\u0E07\u0E15\u0E31\u0E27\u0E40\u0E25\u0E02 \u0E2A\u0E16\u0E34\u0E15\u0E34 \u0E0A\u0E37\u0E48\u0E2D\u0E1A\u0E38\u0E04\u0E04\u0E25 \u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E2B\u0E25\u0E48\u0E07\u0E2D\u0E49\u0E32\u0E07\u0E2D\u0E34\u0E07\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E43\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E17\u0E35\u0E48\u0E43\u0E2B\u0E49
-\u0E2B\u0E32\u0E01\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E44\u0E21\u0E48\u0E1E\u0E2D\u0E43\u0E2B\u0E49\u0E40\u0E02\u0E35\u0E22\u0E19\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E23\u0E30\u0E21\u0E31\u0E14\u0E23\u0E30\u0E27\u0E31\u0E07\u0E41\u0E25\u0E30\u0E44\u0E21\u0E48\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E40\u0E01\u0E34\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19`;
+\u0E2B\u0E49\u0E32\u0E21\u0E40\u0E02\u0E35\u0E22\u0E19\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38\u0E02\u0E2D\u0E15\u0E31\u0E27\u0E40\u0E0A\u0E34\u0E07\u0E23\u0E30\u0E1A\u0E1A\u0E25\u0E07\u0E43\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21 (\u0E40\u0E0A\u0E48\u0E19 "\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E19\u0E35\u0E49\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E2D\u0E49\u0E32\u0E07\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E27\u0E34\u0E08\u0E31\u0E22" \u0E2B\u0E23\u0E37\u0E2D "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E04\u0E49\u0E19\u0E04\u0E27\u0E49\u0E32") \u0E43\u0E2B\u0E49\u0E40\u0E02\u0E35\u0E22\u0E19\u0E40\u0E1B\u0E47\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E40\u0E0A\u0E34\u0E07\u0E41\u0E19\u0E27\u0E17\u0E32\u0E07\u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E27\u0E34\u0E40\u0E04\u0E23\u0E32\u0E30\u0E2B\u0E4C\u0E17\u0E35\u0E48\u0E2D\u0E48\u0E32\u0E19\u0E40\u0E1B\u0E47\u0E19\u0E18\u0E23\u0E23\u0E21\u0E0A\u0E32\u0E15\u0E34\u0E23\u0E30\u0E14\u0E31\u0E1A\u0E2A\u0E37\u0E48\u0E2D\u0E04\u0E38\u0E13\u0E20\u0E32\u0E1E\u0E41\u0E17\u0E19`;
 function brandContext(query) {
   const kb = searchKnowledge(query, 5);
   return kb.map((k, i) => `[KB-${i + 1}] ${k.title}: ${k.summary}
@@ -6464,10 +6517,19 @@ function vttTime(sec) {
   const pad = (n, w = 2) => String(n).padStart(w, "0");
   return `${pad(h)}:${pad(m)}:${pad(s)}.000`;
 }
+var CATEGORY_DEFAULT_COVER = {
+  special: "/images/featured-speaker.jpg",
+  education: "/images/thumb-school.jpg",
+  society: "/images/thumb-school.jpg",
+  innovation: "/images/thumb-agentic.jpg",
+  international: "/images/thumb-phuket.jpg",
+  career: "/images/thumb-ai-edu.jpg",
+  "ai-tech": "/images/thumb-ai-edu.jpg"
+};
 function upsertPostFromProject(project, status) {
   const d = project.draft;
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const cover = project.media.cover?.url || "/images/thumb-ai-edu.jpg";
+  const cover = project.media.cover?.url || CATEGORY_DEFAULT_COVER[d.category] || "/images/thumb-ai-edu.jpg";
   const video = project.media.video?.url || "";
   const audio = project.media.audio?.url || "";
   const contentType = video ? "video" : d.contentType;
@@ -6596,10 +6658,10 @@ ${material || "(\u0E44\u0E21\u0E48\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E
         ctx,
         `\u0E04\u0E38\u0E13\u0E04\u0E37\u0E2D Writer Agent (\u0E1A\u0E23\u0E23\u0E13\u0E32\u0E18\u0E34\u0E01\u0E32\u0E23) \u0E02\u0E2D\u0E07 "\u0E04\u0E21\u0E04\u0E34\u0E14 by KOMKRIT" \u0E40\u0E02\u0E35\u0E22\u0E19\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22\u0E09\u0E1A\u0E31\u0E1A\u0E40\u0E15\u0E47\u0E21\u0E15\u0E32\u0E21\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A: ${format}
 ${BRAND_RULES}
-\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E40\u0E1B\u0E47\u0E19 Markdown \u0E43\u0E0A\u0E49\u0E2B\u0E31\u0E27\u0E02\u0E49\u0E2D ## \u0E41\u0E25\u0E30 ### \u0E44\u0E21\u0E48\u0E43\u0E2A\u0E48\u0E2B\u0E31\u0E27\u0E40\u0E23\u0E37\u0E48\u0E2D\u0E07 (#) \u0E0B\u0E49\u0E33\u0E43\u0E19\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32
-category \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E19\u0E36\u0E48\u0E07\u0E43\u0E19: ${CATEGORY_IDS.join(", ")}; contentType \u0E40\u0E1B\u0E47\u0E19 "news" \u0E2B\u0E23\u0E37\u0E2D "article"
+\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E40\u0E1B\u0E47\u0E19 Markdown \u0E43\u0E0A\u0E49\u0E2B\u0E31\u0E27\u0E02\u0E49\u0E2D ## \u0E41\u0E25\u0E30 ### \u0E44\u0E21\u0E48\u0E43\u0E2A\u0E48\u0E2B\u0E31\u0E27\u0E40\u0E23\u0E37\u0E48\u0E2D\u0E07 (#) \u0E0B\u0E49\u0E33\u0E43\u0E19\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32 \u0E04\u0E27\u0E32\u0E21\u0E22\u0E32\u0E27\u0E40\u0E1B\u0E49\u0E32\u0E2B\u0E21\u0E32\u0E22\u0E1B\u0E23\u0E30\u0E21\u0E32\u0E13 2,500\u20134,200 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23 \u0E41\u0E19\u0E48\u0E19\u0E2A\u0E32\u0E23\u0E30 \u0E2D\u0E48\u0E32\u0E19\u0E08\u0E1A\u0E07\u0E48\u0E32\u0E22 \u0E19\u0E33\u0E44\u0E1B\u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E08\u0E23\u0E34\u0E07
+category \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E19\u0E36\u0E48\u0E07\u0E43\u0E19: ${CATEGORY_IDS.join(", ")}; contentType \u0E40\u0E1B\u0E47\u0E19 "news", "article" \u0E2B\u0E23\u0E37\u0E2D "course" (\u0E40\u0E25\u0E37\u0E2D\u0E01 "course" \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E1B\u0E47\u0E19\u0E04\u0E39\u0E48\u0E21\u0E37\u0E2D\u0E40\u0E27\u0E34\u0E23\u0E4C\u0E01\u0E0A\u0E47\u0E2D\u0E1B/\u0E2B\u0E25\u0E31\u0E01\u0E2A\u0E39\u0E15\u0E23\u0E2D\u0E1A\u0E23\u0E21)
 slug \u0E40\u0E1B\u0E47\u0E19\u0E20\u0E32\u0E29\u0E32\u0E2D\u0E31\u0E07\u0E01\u0E24\u0E29\u0E15\u0E31\u0E27\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E40\u0E25\u0E47\u0E01 \u0E04\u0E31\u0E48\u0E19\u0E14\u0E49\u0E27\u0E22 - \u0E44\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19 60 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23
-\u0E15\u0E2D\u0E1A JSON: {"title":"","subtitle":"","excerpt":"\u0E2A\u0E23\u0E38\u0E1B 2 \u0E1B\u0E23\u0E30\u0E42\u0E22\u0E04 \u0E44\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19 160 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23","category":"","contentType":"","content":"","tags":["..."],"slug":"","suggestedImagePrompt":"English editorial 16:9 cover photo prompt","suggestedVideoPrompt":"English 8-second video prompt"}`,
+\u0E15\u0E2D\u0E1A JSON \u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19 \u0E2B\u0E49\u0E32\u0E21\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E19\u0E2D\u0E01 JSON: {"title":"","subtitle":"","excerpt":"\u0E2A\u0E23\u0E38\u0E1B 2 \u0E1B\u0E23\u0E30\u0E42\u0E22\u0E04 \u0E44\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19 160 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23","category":"","contentType":"","content":"","tags":["..."],"slug":"","suggestedImagePrompt":"English editorial 16:9 cover photo prompt","suggestedVideoPrompt":"English 8-second video prompt"}`,
         `\u0E42\u0E08\u0E17\u0E22\u0E4C: ${instruction}
 ${ctx.project.draft.content ? "\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38: \u0E21\u0E35\u0E09\u0E1A\u0E31\u0E1A\u0E23\u0E48\u0E32\u0E07\u0E40\u0E14\u0E34\u0E21\u0E2D\u0E22\u0E39\u0E48\u0E41\u0E25\u0E49\u0E27 \u0E43\u0E2B\u0E49\u0E40\u0E02\u0E35\u0E22\u0E19\u0E43\u0E2B\u0E21\u0E48\u0E15\u0E32\u0E21\u0E42\u0E08\u0E17\u0E22\u0E4C\u0E19\u0E35\u0E49" : ""}
 \u0E1C\u0E25\u0E04\u0E49\u0E19\u0E04\u0E27\u0E49\u0E32: ${r.summary || "-"}
@@ -6621,7 +6683,7 @@ ${brandContext(instruction)}`,
         excerpt: str(data.excerpt, 300),
         content: str(data.content, 6e4),
         category: cat(data.category, ctx.project.draft.category),
-        contentType: data.contentType === "news" ? "news" : "article",
+        contentType: data.contentType === "news" ? "news" : data.contentType === "course" ? "course" : "article",
         tags: normalizeTags(data.tags),
         slug: slugify(str(data.slug, 100), 60),
         suggestedImagePrompt: str(data.suggestedImagePrompt, 800),
@@ -11877,6 +11939,12 @@ async function startServer() {
       res.sendFile(path7.join(distDir, "index.html"));
     });
   }
+  app.use((err, _req, res, next) => {
+    if (err instanceof URIError || err?.status === 400) {
+      return res.status(400).json({ error: "Invalid request URI or payload" });
+    }
+    return next(err);
+  });
   app.listen(port, "0.0.0.0", () => {
     console.log(
       `

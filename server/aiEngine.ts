@@ -313,7 +313,7 @@ async function callProviderOnce(params: LlmCallParams): Promise<LlmCallResult> {
 
     const body: Record<string, any> = {
       model,
-      max_tokens: 8192,
+      max_tokens: 16000,
       messages: params.messages.map((m) => ({
         role: m.role,
         content: m.content,
@@ -355,7 +355,7 @@ async function callProviderOnce(params: LlmCallParams): Promise<LlmCallResult> {
         continue;
       }
       if (/max_tokens/i.test(errMsg) && body.max_tokens > 4096) {
-        body.max_tokens = 4096;
+        body.max_tokens = body.max_tokens > 8192 ? 8192 : 4096;
         continue;
       }
       throw new Error(errMsg || `Anthropic Claude API Error (HTTP ${resp.status})`);
@@ -450,7 +450,7 @@ async function callProviderOnce(params: LlmCallParams): Promise<LlmCallResult> {
         continue;
       }
       if (/max_tokens/i.test(errMsg) && body.max_tokens > 4096) {
-        body.max_tokens = 4096;
+        body.max_tokens = body.max_tokens > 8192 ? 8192 : 4096;
         continue;
       }
       throw new Error(errMsg || `DeepSeek API Error (HTTP ${resp.status})`);
@@ -1003,23 +1003,70 @@ export async function callRealLlm(params: LlmCallParams): Promise<LlmCallResult>
   }
 }
 
+function sanitizeJsonControlChars(src: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        out += '\\r';
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function extractStrictJson(rawText: string): any {
-  const cleaned = rawText
+  const fencedMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const cleaned = (fencedMatch ? fencedMatch[1] : rawText)
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
 
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+  const tryParse = (candidate: string): { ok: boolean; value?: any } => {
+    try {
+      return { ok: true, value: JSON.parse(candidate) };
+    } catch {
+      try {
+        return { ok: true, value: JSON.parse(sanitizeJsonControlChars(candidate)) };
+      } catch {
+        return { ok: false };
+      }
     }
-    throw new Error('โมเดล AI ตอบกลับไม่ใช่รูปแบบ JSON ที่ถูกต้อง กรุณาลองสั่งงานอีกครั้ง');
+  };
+
+  const direct = tryParse(cleaned);
+  if (direct.ok) return direct.value;
+
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const sliced = tryParse(cleaned.slice(firstBrace, lastBrace + 1));
+    if (sliced.ok) return sliced.value;
   }
+
+  throw new Error('โมเดล AI ตอบกลับไม่ใช่รูปแบบ JSON ที่ถูกต้อง กรุณาลองสั่งงานอีกครั้ง');
 }
 
 // ============================================================================

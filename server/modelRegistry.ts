@@ -322,7 +322,17 @@ export async function fetchClaudeLiveCatalog(
     }
 
     const list: any[] = Array.isArray(data?.data) ? data.data : [];
+    const claudeFamilyRank = (id: string): number => {
+      const lower = id.toLowerCase();
+      if (/sonnet/.test(lower)) return 3;
+      if (/opus/.test(lower)) return 2;
+      if (/haiku/.test(lower)) return 1;
+      return 0;
+    };
     list.sort((a, b) => {
+      const ra = claudeFamilyRank(String(a?.id || ''));
+      const rb = claudeFamilyRank(String(b?.id || ''));
+      if (ra !== rb) return rb - ra;
       const ta = Date.parse(String(a?.created_at || '')) || 0;
       const tb = Date.parse(String(b?.created_at || '')) || 0;
       return tb - ta;

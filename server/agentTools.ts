@@ -106,7 +106,7 @@ export interface ToolDef {
 
 const BRAND_RULES = `น้ำเสียง: ภาษาไทยสุภาพ ชัดเจน เป็นทางการแต่เข้าถึงง่าย เน้นสาระและตัวอย่างใช้งานจริง
 ห้ามใช้อีโมจิ ห้ามใช้ภาษาโฆษณาเกินจริง ห้ามแต่งตัวเลข สถิติ ชื่อบุคคล หรือแหล่งอ้างอิงที่ไม่มีในข้อมูลที่ให้
-หากข้อมูลไม่พอให้เขียนอย่างระมัดระวังและไม่ยืนยันเกินหลักฐาน`;
+ห้ามเขียนหมายเหตุขอตัวเชิงระบบลงในบทความ (เช่น "บทความนี้ยังไม่ได้อ้างผลการวิจัย" หรือ "ไม่มีข้อมูลค้นคว้า") ให้เขียนเป็นบทความเชิงแนวทางและการวิเคราะห์ที่อ่านเป็นธรรมชาติระดับสื่อคุณภาพแทน`;
 
 function brandContext(query: string): string {
   const kb = searchKnowledge(query, 5);
@@ -209,6 +209,16 @@ function vttTime(sec: number): string {
   return `${pad(h)}:${pad(m)}:${pad(s)}.000`;
 }
 
+const CATEGORY_DEFAULT_COVER: Record<Category, string> = {
+  special: '/images/featured-speaker.jpg',
+  education: '/images/thumb-school.jpg',
+  society: '/images/thumb-school.jpg',
+  innovation: '/images/thumb-agentic.jpg',
+  international: '/images/thumb-phuket.jpg',
+  career: '/images/thumb-ai-edu.jpg',
+  'ai-tech': '/images/thumb-ai-edu.jpg',
+};
+
 // --- upsert the real post from the workspace ----------------------------------
 export function upsertPostFromProject(
   project: ProjectRecord,
@@ -216,7 +226,8 @@ export function upsertPostFromProject(
 ): { postId: number; slug: string; created: boolean } {
   const d = project.draft;
   const now = new Date().toISOString();
-  const cover = project.media.cover?.url || '/images/thumb-ai-edu.jpg';
+  const cover =
+    project.media.cover?.url || CATEGORY_DEFAULT_COVER[d.category] || '/images/thumb-ai-edu.jpg';
   const video = project.media.video?.url || '';
   const audio = project.media.audio?.url || '';
   const contentType = video ? 'video' : d.contentType;
@@ -363,10 +374,10 @@ ${BRAND_RULES}
         ctx,
         `คุณคือ Writer Agent (บรรณาธิการ) ของ "คมคิด by KOMKRIT" เขียนเนื้อหาภาษาไทยฉบับเต็มตามรูปแบบ: ${format}
 ${BRAND_RULES}
-เนื้อหาเป็น Markdown ใช้หัวข้อ ## และ ### ไม่ใส่หัวเรื่อง (#) ซ้ำในเนื้อหา
-category ต้องเป็นหนึ่งใน: ${CATEGORY_IDS.join(', ')}; contentType เป็น "news" หรือ "article"
+เนื้อหาเป็น Markdown ใช้หัวข้อ ## และ ### ไม่ใส่หัวเรื่อง (#) ซ้ำในเนื้อหา ความยาวเป้าหมายประมาณ 2,500–4,200 ตัวอักษร แน่นสาระ อ่านจบง่าย นำไปใช้ได้จริง
+category ต้องเป็นหนึ่งใน: ${CATEGORY_IDS.join(', ')}; contentType เป็น "news", "article" หรือ "course" (เลือก "course" เมื่อเป็นคู่มือเวิร์กช็อป/หลักสูตรอบรม)
 slug เป็นภาษาอังกฤษตัวพิมพ์เล็ก คั่นด้วย - ไม่เกิน 60 ตัวอักษร
-ตอบ JSON: {"title":"","subtitle":"","excerpt":"สรุป 2 ประโยค ไม่เกิน 160 ตัวอักษร","category":"","contentType":"","content":"","tags":["..."],"slug":"","suggestedImagePrompt":"English editorial 16:9 cover photo prompt","suggestedVideoPrompt":"English 8-second video prompt"}`,
+ตอบ JSON อย่างเดียวเท่านั้น ห้ามมีข้อความนอก JSON: {"title":"","subtitle":"","excerpt":"สรุป 2 ประโยค ไม่เกิน 160 ตัวอักษร","category":"","contentType":"","content":"","tags":["..."],"slug":"","suggestedImagePrompt":"English editorial 16:9 cover photo prompt","suggestedVideoPrompt":"English 8-second video prompt"}`,
         `โจทย์: ${instruction}
 ${ctx.project.draft.content ? 'หมายเหตุ: มีฉบับร่างเดิมอยู่แล้ว ให้เขียนใหม่ตามโจทย์นี้' : ''}
 ผลค้นคว้า: ${r.summary || '-'}
@@ -386,7 +397,12 @@ ${brandContext(instruction)}`,
         excerpt: str(data.excerpt, 300),
         content: str(data.content, 60000),
         category: cat(data.category, ctx.project.draft.category),
-        contentType: data.contentType === 'news' ? 'news' : 'article',
+        contentType:
+          data.contentType === 'news'
+            ? 'news'
+            : data.contentType === 'course'
+            ? 'course'
+            : 'article',
         tags: normalizeTags(data.tags),
         slug: slugify(str(data.slug, 100), 60),
         suggestedImagePrompt: str(data.suggestedImagePrompt, 800),

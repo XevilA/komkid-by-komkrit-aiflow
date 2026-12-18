@@ -4018,6 +4018,14 @@ async function startServer() {
     });
   }
 
+  // Catch malformed percent-encoded bot URLs (e.g. /%82.K) cleanly without polluting server logs
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof URIError || err?.status === 400) {
+      return res.status(400).json({ error: 'Invalid request URI or payload' });
+    }
+    return next(err);
+  });
+
   app.listen(port, '0.0.0.0', () => {
     console.log(
       `\nคมคิด by KOMKRIT WebApp & Real Multi-LLM + Google Veo/Flow Studio running at http://0.0.0.0:${port}\n`
