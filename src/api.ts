@@ -74,7 +74,20 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
       ...buildAuthHeaders(options?.headers),
     },
   });
-  const data = await res.json();
+  const rawText = await res.text();
+  let data: any = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    if (!res.ok || /^\s*</.test(rawText)) {
+      throw new Error(
+        res.status >= 500 || res.status === 0
+          ? `เซิร์ฟเวอร์กำลังอัปเดตหรือรีสตาร์ทชั่วคราว (HTTP ${res.status}) กรุณารอสักครู่แล้วลองใหม่`
+          : `เซิร์ฟเวอร์ตอบกลับรูปแบบไม่ถูกต้อง (HTTP ${res.status})`
+      );
+    }
+    throw new Error('ไม่สามารถอ่านข้อมูลตอบกลับจากเซิร์ฟเวอร์ได้');
+  }
   if (!res.ok) {
     throw new Error(data?.error || `HTTP Error ${res.status}`);
   }

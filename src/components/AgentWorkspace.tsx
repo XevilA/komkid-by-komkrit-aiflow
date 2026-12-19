@@ -212,11 +212,12 @@ export const AgentWorkspace: React.FC<Props> = ({
     [applySnapshot, persistActiveId]
   );
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (silent = false) => {
     try {
       const res = await api.listWorkspaces();
       setList(res.workspaces);
       setCaps(res.capabilities);
+      if (silent) setError('');
 
       const nowRunning = new Set(res.workspaces.filter((w) => w.running).map((w) => w.id));
       let anyFinished = false;
@@ -258,7 +259,7 @@ export const AgentWorkspace: React.FC<Props> = ({
         }
       }
     } catch (e) {
-      setError((e as Error).message);
+      if (!silent) setError((e as Error).message);
     }
   }, [applySnapshot, onRefreshAll, openWorkspace]);
 
@@ -311,7 +312,7 @@ export const AgentWorkspace: React.FC<Props> = ({
   useEffect(() => {
     if (totalRunningCount === 0) return;
     const t = setInterval(() => {
-      void loadList();
+      void loadList(true);
     }, 2500);
     return () => clearInterval(t);
   }, [totalRunningCount, loadList]);

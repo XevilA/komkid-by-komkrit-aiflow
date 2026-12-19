@@ -111,11 +111,52 @@ export interface ToolDef {
 
 const BRAND_RULES = `น้ำเสียง: ภาษาไทยสุภาพ ชัดเจน เป็นทางการแต่เข้าถึงง่าย เน้นสาระและตัวอย่างใช้งานจริง
 ห้ามใช้อีโมจิ ห้ามใช้ภาษาโฆษณาเกินจริง ห้ามแต่งตัวเลข สถิติ ชื่อบุคคล หรือแหล่งอ้างอิงที่ไม่มีในข้อมูลที่ให้
-ห้ามเขียนหมายเหตุขอตัวเชิงระบบลงในบทความ (เช่น "บทความนี้ยังไม่ได้อ้างผลการวิจัย" หรือ "ไม่มีข้อมูลค้นคว้า") ให้เขียนเป็นบทความเชิงแนวทางและการวิเคราะห์ที่อ่านเป็นธรรมชาติระดับสื่อคุณภาพแทน`;
+ห้ามเขียนหมายเหตุขอตัวเชิงระบบลงในบทความ (เช่น "บทความนี้ยังไม่ได้อ้างผลการวิจัย" หรือ "ไม่มีข้อมูลค้นคว้า") ให้เขียนเป็นบทความเชิงแนวทางและการวิเคราะห์ที่อ่านเป็นธรรมชาติระดับสื่อคุณภาพแทน
+ห้ามใส่ข้อความช่องว่างในวงเล็บเหลี่ยม (Placeholder) เช่น [วันและเวลา] [สถานที่] [ช่องทางรับสมัคร] [ชื่อหน่วยงาน] เด็ดขาด ทุกย่อหน้าต้องเป็นเนื้อหาสมบูรณ์พร้อมเผยแพร่จริง หากไม่มีวันที่หรือรายละเอียดเฉพาะให้ระบุให้ติดตามข่าวสารและติดต่อผ่านเว็บไซต์หลักของ คมคิด by KOMKRIT (https://komkid.in.th) แทน`;
 
 function brandContext(query: string): string {
+  const parts: string[] = [];
   const kb = searchKnowledge(query, 5);
-  return kb.map((k, i) => `[KB-${i + 1}] ${k.title}: ${k.summary}\n${k.content.slice(0, 700)}`).join('\n\n');
+  if (kb.length > 0) {
+    parts.push(
+      kb.map((k, i) => `[KB-${i + 1}] ${k.title}: ${k.summary}\n${k.content.slice(0, 700)}`).join('\n\n')
+    );
+  }
+  try {
+    const projects = db
+      .prepare("SELECT title, subtitle, description, highlights_json, cta_url FROM special_projects WHERE status = 'active' ORDER BY sort_order ASC LIMIT 5")
+      .all() as any[];
+    if (projects.length > 0) {
+      parts.push(
+        'โครงการพิเศษของ คมคิด by KOMKRIT:\n' +
+          projects
+            .map((p) => {
+              let hi = '';
+              try {
+                const arr = JSON.parse(p.highlights_json || '[]');
+                if (Array.isArray(arr) && arr.length) hi = ` | จุดเด่น: ${arr.join(', ')}`;
+              } catch { /* ignore */ }
+              return `- ${p.title}${p.subtitle ? ` (${p.subtitle})` : ''}: ${p.description || ''}${hi}`;
+            })
+            .join('\n')
+      );
+    }
+    const cfgRow = db.prepare('SELECT config_json FROM site_config WHERE id = 1').get() as { config_json?: string } | undefined;
+    if (cfgRow?.config_json) {
+      const cfg = JSON.parse(cfgRow.config_json);
+      const dom = cfg.primaryDomain || 'komkid.in.th';
+      const contact = [
+        `เว็บไซต์ทางการ: https://${dom}`,
+        cfg.authorName ? `ผู้ก่อตั้ง/บรรณาธิการ: ${cfg.authorName}` : '',
+        cfg.contactEmail ? `อีเมลติดต่อ: ${cfg.contactEmail}` : '',
+        cfg.contactLocation ? `พื้นที่ดำเนินงาน: ${cfg.contactLocation}` : '',
+      ].filter(Boolean);
+      if (contact.length) parts.push(`ข้อมูลทางการของเว็บไซต์:\n${contact.join(' | ')}`);
+    }
+  } catch {
+    /* ignore */
+  }
+  return parts.join('\n\n');
 }
 
 async function llmJson(
