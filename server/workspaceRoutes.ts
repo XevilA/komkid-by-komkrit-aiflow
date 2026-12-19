@@ -257,7 +257,8 @@ export function registerWorkspaceRoutes(app: Express) {
   });
 
   // Owner approval gate: the approval is bound to this exact article text and lapses if it changes.
-  app.post('/api/workspaces/:id/approve', (req: Request, res: Response) => {
+  // Approving automatically triggers the CEO Agent to continue the next workflow step (video production / QA).
+  app.post('/api/workspaces/:id/approve', async (req: Request, res: Response) => {
     const p = getProject(Number(req.params.id));
     if (!p) return void res.status(404).json({ error: 'ไม่พบโปรเจกต์' });
     if (isProjectRunning(p.id)) return void res.status(409).json({ error: 'ทีมกำลังทำงานอยู่ กรุณารอให้เสร็จก่อน' });
@@ -271,12 +272,36 @@ export function registerWorkspaceRoutes(app: Express) {
     if (!p.draft.title || !p.draft.content) return void res.status(400).json({ error: 'ยังไม่มีบทความให้อนุมัติ' });
     p.approvals.article = { hash: articleHash(p), at: new Date().toISOString() };
     saveProject(p);
+    const caps = getCapabilities();
+    const autoContinue = req.body?.autoContinue !== false;
     appendEvent(p.id, {
       role: 'system',
       agent: 'ceo',
       kind: 'message',
-      content: 'เจ้าของช่องอนุมัติบทความแล้ว ทีมผลิตวิดีโอ เสียง และคำบรรยายต่อได้',
+      content: autoContinue && caps.llm
+        ? 'เจ้าของช่องอนุมัติบทความแล้ว — กำลังให้ CEO ดำเนินการผลิตวิดีโอ เสียง และขั้นถัดไปทันที'
+        : 'เจ้าของช่องอนุมัติบทความแล้ว ทีมผลิตวิดีโอ เสียง และคำบรรยายต่อได้',
     });
+
+    if (autoContinue && caps.llm) {
+      const hasScript = (p.videoPlan?.clips?.length || 0) > 0;
+      const hasVideo = Boolean(p.media?.video?.url);
+      const nextMsg =
+        !hasVideo && caps.video
+          ? hasScript
+            ? 'เจ้าของช่องกดอนุมัติบทความแล้ว ให้ดำเนินการต่อทันที: ผลิตคลิปวิดีโอพร้อมเสียงและคำบรรยายตามสคริปต์ที่มีอยู่ (produce_clips) แล้วตรวจคุณภาพ (qa_check) และบันทึกฉบับร่างอัปเดต'
+            : 'เจ้าของช่องกดอนุมัติบทความแล้ว ให้ดำเนินการต่อทันที: เขียนสคริปต์วิดีโอ (video_script) และผลิตคลิปวิดีโอพร้อมเสียงและคำบรรยาย (produce_clips) แล้วตรวจคุณภาพ (qa_check) และบันทึกฉบับร่างอัปเดต'
+          : 'เจ้าของช่องกดอนุมัติบทความแล้ว ให้ตรวจคุณภาพ (qa_check) เตรียม SEO (optimize_seo) และบันทึกฉบับร่างให้พร้อมเผยแพร่';
+      await kickOff(res, p.id, () =>
+        runCeo({
+          projectId: p.id,
+          message: nextMsg,
+          publishAllowed: false,
+        })
+      );
+      return;
+    }
+
     res.json(snapshot(p.id));
   });
 

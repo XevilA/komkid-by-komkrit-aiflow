@@ -547,7 +547,12 @@ export const AgentWorkspace: React.FC<Props> = ({
         });
         dirtyRef.current = false;
       }
-      applySnapshot(await api.approveWorkspaceArticle(activeId, revoke));
+      const snap = await api.approveWorkspaceArticle(activeId, revoke);
+      applySnapshot(snap);
+      void loadList();
+      if (!revoke) {
+        setMobileView('chat');
+      }
     } catch (e) {
       setError((e as Error).message);
     }
@@ -887,6 +892,17 @@ export const AgentWorkspace: React.FC<Props> = ({
               send(input);
             }}
           >
+            {!running &&
+              hasDraft &&
+              project &&
+              flow.find((f) => f.id === 'approve_article')?.status !== 'done' && (
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-brand-200 bg-brand-50 px-3 py-2 text-xs text-brand-900">
+                  <span>บทความพร้อมตรวจสอบ — กดอนุมัติเพื่อให้ CEO ผลิตวิดีโอและทำขั้นถัดไปทันที</span>
+                  <Button size="sm" variant="primary" onClick={() => approveArticle(false)}>
+                    อนุมัติบทความ & ให้ CEO ทำต่อทันที
+                  </Button>
+                </div>
+              )}
             {(attachments.length > 0 || attachingFile) && (
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 {attachments.map((a, idx) => (
@@ -1337,7 +1353,7 @@ export const AgentWorkspace: React.FC<Props> = ({
                           </>
                         ) : (
                           <Button size="sm" variant="primary" disabled={!hasDraft || running} onClick={() => approveArticle(false)}>
-                            อนุมัติบทความนี้
+                            อนุมัติบทความ & ให้ CEO ทำต่อทันที
                           </Button>
                         )}
                       </div>
