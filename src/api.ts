@@ -885,14 +885,46 @@ export const api = {
     }),
   deleteWorkspace: (id: number) =>
     request<{ ok: boolean }>(`/api/workspaces/${id}`, { method: 'DELETE' }),
-  sendWorkspaceMessage: (id: number, message: string, provider?: string) =>
+  uploadChatAttachment: async (file: File): Promise<import('./types').ChatAttachment> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/upload/chat-attachment', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildAuthHeaders(),
+      body: fd,
+    });
+    const rawText = await res.text();
+    let data: any = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error(`อัปโหลดไฟล์ไม่สำเร็จ (HTTP ${res.status})`);
+    }
+    if (!res.ok) throw new Error(data?.error || `อัปโหลดไฟล์ไม่สำเร็จ (HTTP ${res.status})`);
+    return data as import('./types').ChatAttachment;
+  },
+  sendWorkspaceMessage: (
+    id: number,
+    message: string,
+    provider?: string,
+    attachments?: import('./types').ChatAttachment[]
+  ) =>
     request<import('./types').WsSnapshot>(`/api/workspaces/${id}/message`, {
       method: 'POST',
-      body: JSON.stringify({ message, provider }),
+      body: JSON.stringify({ message, provider, attachments }),
     }),
   autopilotWorkspace: (
     id: number,
-    payload: { brief: string; cover?: boolean; video?: boolean; publish?: boolean; channels?: 'all' | string[]; requireApproval?: boolean }
+    payload: {
+      brief: string;
+      attachments?: import('./types').ChatAttachment[];
+      cover?: boolean;
+      video?: boolean;
+      publish?: boolean;
+      channels?: 'all' | string[];
+      requireApproval?: boolean;
+    }
   ) =>
     request<import('./types').WsSnapshot>(`/api/workspaces/${id}/autopilot`, {
       method: 'POST',

@@ -28,6 +28,7 @@ import {
   type ProjectRecord,
 } from './workspaces.ts';
 import { deletePostCascade } from './postsRepo.ts';
+import type { ChatAttachmentPayload } from './chatAttachment.ts';
 
 const MAX_STEPS = 6;
 const MAX_CALLS_PER_STEP = 5;
@@ -196,9 +197,77 @@ async function execTool(
   return res;
 }
 
+function ingestAttachmentsIntoProject(
+  projectId: number,
+  attachments?: ChatAttachmentPayload[]
+): string {
+  if (!attachments || attachments.length === 0) return '';
+  const p = getProject(projectId);
+  if (!p) return '';
+
+  const notes: string[] = [];
+  const existingFacts = Array.isArray(p.research.facts) ? [...p.research.facts] : [];
+  let mediaMutated = false;
+
+  for (const a of attachments) {
+    if (!a || !a.url) continue;
+    const label = `${a.name || 'ไฟล์แนบ'} (${a.kind}, URL: ${a.url})`;
+    if (a.kind === 'image') {
+      if (!p.media.cover?.url) {
+        p.media.cover = { url: a.url, prompt: `รูปที่เจ้าของช่องแนบ: ${a.name}` };
+        mediaMutated = true;
+      }
+      if (a.extractedText) {
+        existingFacts.push(`[ข้อมูลจากรูปที่เจ้าของช่องแนบ: ${a.name}] ${a.extractedText.slice(0, 1200)}`);
+      }
+      notes.push(
+        `- รูปภาพ: ${label}${a.extractedText ? `\n  เนื้อหา/ข้อความในภาพ (OCR/Vision): ${a.extractedText.slice(0, 2500)}` : ''}`
+      );
+    } else if (a.kind === 'video') {
+      p.media.video = { url: a.url, prompt: `วิดีโอที่เจ้าของช่องแนบ: ${a.name}` };
+      mediaMutated = true;
+      notes.push(`- วิดีโอ: ${label} (แนบเป็นวิดีโอหลักของโปรเจกต์แล้ว)`);
+    } else if (a.kind === 'audio') {
+      p.media.audio = { url: a.url };
+      mediaMutated = true;
+      notes.push(`- ไฟล์เสียง: ${label} (แนบเป็นเสียงหลักของโปรเจกต์แล้ว)`);
+    } else {
+      const txt = (a.extractedText || '').trim();
+      if (txt) {
+        // Store chunks of the owner's official document as verified primary-source facts
+        const lines = txt
+          .split(/\n+/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 8)
+          .slice(0, 20);
+        for (const ln of lines) {
+          existingFacts.push(`[เอกสารทางการที่เจ้าของช่องแนบ: ${a.name}] ${ln.slice(0, 400)}`);
+        }
+        const prevSum = p.research.summary ? `${p.research.summary}\n\n` : '';
+        p.research.summary = `${prevSum}ข้อมูลปฐมภูมิจากเอกสาร "${a.name}":\n${txt.slice(0, 3500)}`.slice(0, 8000);
+        mediaMutated = true;
+      }
+      notes.push(`- เอกสาร: ${label}${txt ? `\n  เนื้อหาในเอกสาร:\n${txt.slice(0, 6000)}` : ''}`);
+    }
+  }
+
+  if (existingFacts.length > (p.research.facts?.length || 0)) {
+    p.research.facts = Array.from(new Set(existingFacts)).slice(0, 60);
+    p.research.updatedAt = new Date().toISOString();
+    mediaMutated = true;
+  }
+  if (mediaMutated) {
+    saveProject(p);
+  }
+  return notes.length
+    ? `\n\n[ไฟล์และรูปที่เจ้าของช่องแนบมาในคำสั่งนี้ — ถือเป็นข้อมูลปฐมภูมิที่เชื่อถือได้ 100% และสามารถนำรูป/วิดีโอไปแนบในบทความผ่าน attach_media หรือใช้เป็นรูปปก/ภาพประกอบได้ทันที]:\n${notes.join('\n')}`
+    : '';
+}
+
 export interface RunOptions {
   projectId: number;
   message: string;
+  attachments?: ChatAttachmentPayload[];
   provider?: LlmProviderId;
   model?: string;
   publishAllowed?: boolean;
@@ -214,7 +283,26 @@ export async function runCeo(opts: RunOptions): Promise<void> {
   const startedAt = Date.now();
 
   try {
-    emit(projectId, { role: 'user', agent: '', kind: 'message', content: opts.message });
+    const attachmentBlock = ingestAttachmentsIntoProject(projectId, opts.attachments);
+    const effectiveMessage = `${opts.message}${attachmentBlock}`;
+    emit(projectId, {
+      role: 'user',
+      agent: '',
+      kind: 'message',
+      content: opts.message,
+      data: opts.attachments?.length
+        ? {
+            attachments: opts.attachments.map((a) => ({
+              url: a.url,
+              name: a.name,
+              kind: a.kind,
+              mimeType: a.mimeType,
+              size: a.size,
+              note: a.note,
+            })),
+          }
+        : undefined,
+    });
     const caps = getCapabilities();
     if (!caps.llm) {
       emit(projectId, {
@@ -235,7 +323,7 @@ export async function runCeo(opts: RunOptions): Promise<void> {
       project: getProject(projectId)!,
       provider: opts.provider,
       model: opts.model,
-      userMessage: opts.message,
+      userMessage: effectiveMessage,
       publishAllowed,
       caps,
       log: () => {},
@@ -249,7 +337,7 @@ export async function runCeo(opts: RunOptions): Promise<void> {
         break;
       }
       const events = getEvents(projectId, 0, 400);
-      const user = `คำสั่งล่าสุดของผู้ใช้: ${opts.message}
+      const user = `คำสั่งล่าสุดของผู้ใช้: ${effectiveMessage}
 สิทธิ์เผยแพร่ในรอบนี้: ${publishAllowed ? 'ได้ (ผู้ใช้สั่งให้เผยแพร่)' : 'ไม่ได้ (บันทึกเป็นฉบับร่างได้เท่านั้น)'}
 
 ความสามารถของระบบตอนนี้: ${JSON.stringify({
@@ -506,6 +594,7 @@ export type { Capabilities };
 export interface AutopilotOptions {
   projectId: number;
   brief: string;
+  attachments?: ChatAttachmentPayload[];
   provider?: LlmProviderId;
   model?: string;
   cover?: boolean; // default true
@@ -533,7 +622,26 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
   const nearBudget = (reserveMs = 14_000) => Date.now() - startedAt > TIME_BUDGET_MS - reserveMs;
   try {
     const caps = getCapabilities();
-    emit(projectId, { role: 'user', agent: '', kind: 'message', content: brief });
+    const attachmentBlock = ingestAttachmentsIntoProject(projectId, opts.attachments);
+    const fullBrief = `${brief}${attachmentBlock}`;
+    emit(projectId, {
+      role: 'user',
+      agent: '',
+      kind: 'message',
+      content: brief,
+      data: opts.attachments?.length
+        ? {
+            attachments: opts.attachments.map((a) => ({
+              url: a.url,
+              name: a.name,
+              kind: a.kind,
+              mimeType: a.mimeType,
+              size: a.size,
+              note: a.note,
+            })),
+          }
+        : undefined,
+    });
     const say = (content: string, kind: ProjectEvent['kind'] = 'message') =>
       emit(projectId, { role: 'ceo', agent: 'ceo', kind, content });
     if (!caps.llm) {
@@ -549,7 +657,7 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
       project: getProject(projectId)!,
       provider: opts.provider,
       model: opts.model,
-      userMessage: `${brief}${wantVideo ? ' ผลิตวิดีโอ คลิป' : ''}`,
+      userMessage: `${fullBrief}${wantVideo ? ' ผลิตวิดีโอ คลิป' : ''}`,
       publishAllowed: wantPublish,
       caps,
       log: () => {},
@@ -569,7 +677,7 @@ export async function runAutopilot(opts: AutopilotOptions): Promise<{ ok: boolea
 
     // 1-2 research + write — the article cannot exist without these
     await execTool(ctx, 'research', { query: brief });
-    const written = await execTool(ctx, 'write_draft', { instruction: brief });
+    const written = await execTool(ctx, 'write_draft', { instruction: fullBrief });
     if (!written.ok) return stop('เขียนบทความ', written.summary);
 
     // 3 fact-check, one automatic repair, then the gate

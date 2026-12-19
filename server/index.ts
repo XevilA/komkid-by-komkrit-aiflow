@@ -17,6 +17,7 @@ import {
 import { createWorkflowRecord } from './workflowStore.ts';
 import { deletePostCascade, deletePostRows } from './postsRepo.ts';
 import { registerWorkspaceRoutes } from './workspaceRoutes.ts';
+import { extractAttachmentInfo } from './chatAttachment.ts';
 import { createLimiter } from './limits.ts';
 import { registerChannelRoutes } from './channelRoutes.ts';
 import { connectionStatus } from './channelConnect.ts';
@@ -463,6 +464,51 @@ const upload = multer({
   },
 });
 
+const ALLOWED_CHAT_EXTS = new Set([
+  ...ALLOWED_UPLOAD_EXTS,
+  '.pdf',
+  '.docx',
+  '.txt',
+  '.md',
+  '.markdown',
+  '.csv',
+  '.tsv',
+  '.json',
+]);
+
+const chatStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const rawExt = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_CHAT_EXTS.has(rawExt) ? rawExt : '.bin';
+    cb(null, `chat-attach-${Date.now()}-${Math.round(Math.random() * 1e5)}${safeExt}`);
+  },
+});
+
+const chatUpload = multer({
+  storage: chatStorage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (
+      ALLOWED_CHAT_EXTS.has(ext) ||
+      mime.startsWith('image/') ||
+      mime.startsWith('text/') ||
+      mime === 'application/pdf' ||
+      mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ) {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          'รองรับไฟล์ภาพ (JPG/PNG/WebP/GIF), เอกสาร (PDF/DOCX/TXT/MD/CSV/JSON), วิดีโอ (MP4/MOV/WebM) และเสียง (MP3/WAV/M4A)'
+        )
+      );
+    }
+  },
+});
+
 function maskSecret(val?: string): string {
   return maskSecretStrict(val);
 }
@@ -580,6 +626,52 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
     return;
   }
   res.json({ url: `/uploads/${req.file.filename}` });
+});
+
+// --- Chat Attachment Upload & AI Document/Vision Reader (PDF, DOCX, TXT, Images, Video, Audio) ---
+app.post('/api/upload/chat-attachment', (req, res) => {
+  chatUpload.single('file')(req, res, async (uploadErr: any) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || 'อัปโหลดไฟล์ไม่สำเร็จ' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'ไม่พบไฟล์ที่แนบมา' });
+      return;
+    }
+    try {
+      let publicUrl = `/uploads/${req.file.filename}`;
+      if (req.file.mimetype.startsWith('image/') || req.file.mimetype.startsWith('video/')) {
+        const fileBuffer = fs.readFileSync(req.file.path);
+        const cloudUrl = await uploadMediaToCloudBlob(
+          fileBuffer,
+          req.file.filename,
+          req.file.mimetype
+        );
+        if (cloudUrl) publicUrl = cloudUrl;
+      }
+      // Decode UTF-8 originalname safely (multer sometimes latin1-decodes Thai filenames)
+      let originalName = req.file.originalname || req.file.filename;
+      try {
+        const decoded = Buffer.from(originalName, 'latin1').toString('utf8');
+        if (/[\u0E00-\u0E7F]/.test(decoded) && !/[\u0E00-\u0E7F]/.test(originalName)) {
+          originalName = decoded;
+        }
+      } catch {
+        /* keep originalName */
+      }
+      const info = await extractAttachmentInfo({
+        filePath: req.file.path,
+        originalName,
+        mimeType: req.file.mimetype || 'application/octet-stream',
+        publicUrl,
+        size: req.file.size,
+      });
+      res.json(info);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message || 'ประมวลผลไฟล์แนบไม่สำเร็จ' });
+    }
+  });
 });
 
 // --- Dashboard Stats ---

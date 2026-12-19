@@ -797,6 +797,16 @@ export interface Workspace {
   updatedAt: string;
 }
 
+export interface ChatAttachment {
+  url: string;
+  name: string;
+  kind: 'image' | 'document' | 'video' | 'audio';
+  mimeType: string;
+  size: number;
+  extractedText?: string;
+  note?: string;
+}
+
 export interface WsEvent {
   id: number;
   projectId: number;

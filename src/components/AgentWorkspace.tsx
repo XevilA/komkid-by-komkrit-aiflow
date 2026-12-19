@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, Loader2, Plus, SendHorizontal, Trash2, Upload } from 'lucide-react';
+import { ExternalLink, FileText, Film, ImagePlus, Loader2, Paperclip, Plus, SendHorizontal, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import {
   CATEGORIES,
   CategoryId,
+  ChatAttachment,
   WsCapabilities,
   WsEvent,
   WsFlowStep,
@@ -122,6 +123,9 @@ export const AgentWorkspace: React.FC<Props> = ({
       return next;
     });
   const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachingFile, setAttachingFile] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState('');
   const [mobileView, setMobileView] = useState<'chat' | 'content'>('chat');
   const [tab, setTab] = useState<PanelTab>('content');
@@ -156,6 +160,8 @@ export const AgentWorkspace: React.FC<Props> = ({
   requestRef.current = request;
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const chatFileRef = useRef<HTMLInputElement>(null);
+  const chatImageRef = useRef<HTMLInputElement>(null);
   const uploadKind = useRef<'cover' | 'video' | 'audio'>('cover');
 
   const persistActiveId = useCallback((id: number | null) => {
@@ -389,9 +395,36 @@ export const AgentWorkspace: React.FC<Props> = ({
     return snap.project.id;
   };
 
+  const handleAttachFiles = async (fileList: FileList | File[] | null | undefined) => {
+    const files = Array.from(fileList || []).slice(0, Math.max(0, 6 - attachments.length));
+    if (files.length === 0) return;
+    setAttachingFile(true);
+    setError('');
+    try {
+      const uploaded: ChatAttachment[] = [];
+      for (const f of files) {
+        const info = await api.uploadChatAttachment(f);
+        uploaded.push(info);
+      }
+      setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setAttachingFile(false);
+      if (chatFileRef.current) chatFileRef.current.value = '';
+      if (chatImageRef.current) chatImageRef.current.value = '';
+    }
+  };
+
   const send = async (text: string) => {
-    const message = text.trim();
-    if (!message || sending || running) return;
+    const rawText = text.trim();
+    const pendingAttachments = attachments;
+    const message =
+      rawText ||
+      (pendingAttachments.length > 0
+        ? `ใช้ข้อมูลจากไฟล์ที่แนบ (${pendingAttachments.map((a) => a.name).join(', ')}) เพื่อทำงานต่อ`
+        : '');
+    if (!message || sending || running || attachingFile) return;
     setSending(true);
     setError('');
     try {
@@ -406,19 +439,26 @@ export const AgentWorkspace: React.FC<Props> = ({
       draftInputsRef.current[String(id)] = '';
       draftInputsRef.current['new'] = '';
       setInput('');
+      setAttachments([]);
       // First instruction of a piece of work: the CEO runs the whole workflow by itself.
       // Follow-ups ("make it shorter", "publish it") are handled conversationally.
       const startsWork = !project?.draft.content && !form.content.trim();
       const snap = startsWork
         ? await api.autopilotWorkspace(id, {
             brief: message,
+            attachments: pendingAttachments.length ? pendingAttachments : undefined,
             cover: opts.cover,
             video: opts.video && Boolean(caps?.video),
             publish: opts.publish,
             requireApproval: !opts.publish,
             channels: opts.channels && opts.publish ? 'all' : undefined,
           })
-        : await api.sendWorkspaceMessage(id, message);
+        : await api.sendWorkspaceMessage(
+            id,
+            message,
+            undefined,
+            pendingAttachments.length ? pendingAttachments : undefined
+          );
       if (activeIdRef.current === id) {
         applySnapshot(snap);
       }
@@ -577,6 +617,22 @@ export const AgentWorkspace: React.FC<Props> = ({
   return (
     <div className="flex h-[calc(100dvh-10.5rem)] lg:h-[calc(100vh-8.5rem)] min-h-[26rem] flex-col gap-3">
       <input ref={fileRef} type="file" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
+      <input
+        ref={chatFileRef}
+        type="file"
+        multiple
+        accept=".pdf,.docx,.txt,.md,.csv,.json,image/*,video/*,audio/*"
+        className="hidden"
+        onChange={(e) => void handleAttachFiles(e.target.files)}
+      />
+      <input
+        ref={chatImageRef}
+        type="file"
+        multiple
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void handleAttachFiles(e.target.files)}
+      />
 
       {caps && !caps.llm && (
         <Notice tone="error">
@@ -711,10 +767,40 @@ export const AgentWorkspace: React.FC<Props> = ({
 
             {visibleEvents.map((e) => {
               if (e.role === 'user') {
+                const msgAtts: ChatAttachment[] = Array.isArray(e.data?.attachments) ? e.data.attachments : [];
                 return (
                   <div key={e.id} className="flex justify-end">
-                    <div className="max-w-[88%] whitespace-pre-wrap rounded-lg bg-brand-700 px-3.5 py-2.5 text-sm text-white">
-                      {e.content}
+                    <div className="max-w-[88%] space-y-2 rounded-lg bg-brand-700 px-3.5 py-2.5 text-sm text-white">
+                      {msgAtts.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {msgAtts.map((a, idx) =>
+                            a.kind === 'image' ? (
+                              <a
+                                key={`${a.url}-${idx}`}
+                                href={a.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block overflow-hidden rounded border border-white/25 bg-black/20"
+                                title={a.name}
+                              >
+                                <img src={a.url} alt={a.name} className="h-20 w-28 object-cover" />
+                              </a>
+                            ) : (
+                              <a
+                                key={`${a.url}-${idx}`}
+                                href={a.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded bg-white/15 px-2.5 py-1 text-xs text-white hover:bg-white/25"
+                              >
+                                {a.kind === 'video' ? <Film className="h-3.5 w-3.5 shrink-0" /> : <FileText className="h-3.5 w-3.5 shrink-0" />}
+                                <span className="max-w-[11rem] truncate">{a.name}</span>
+                              </a>
+                            )
+                          )}
+                        </div>
+                      )}
+                      <div className="whitespace-pre-wrap">{e.content}</div>
                     </div>
                   </div>
                 );
@@ -783,17 +869,95 @@ export const AgentWorkspace: React.FC<Props> = ({
           </div>
 
           <form
-            className="border-t border-slate-200 p-3"
+            className={`border-t p-3 transition-colors ${dragActive ? 'border-brand-500 bg-brand-50/60' : 'border-slate-200'}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!dragActive) setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              if (e.dataTransfer.files?.length) {
+                void handleAttachFiles(e.dataTransfer.files);
+              }
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               send(input);
             }}
           >
-            <div className="flex items-end gap-2">
+            {(attachments.length > 0 || attachingFile) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {attachments.map((a, idx) => (
+                  <div
+                    key={`${a.url}-${idx}`}
+                    className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 max-w-[15rem]"
+                    title={a.note || a.name}
+                  >
+                    {a.kind === 'image' ? (
+                      <img src={a.url} alt={a.name} className="h-7 w-7 rounded object-cover shrink-0" />
+                    ) : a.kind === 'video' ? (
+                      <Film className="h-4 w-4 text-brand-700 shrink-0" />
+                    ) : (
+                      <FileText className="h-4 w-4 text-brand-700 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-slate-800">{a.name}</div>
+                      {a.note && <div className="truncate text-[10px] text-emerald-700">{a.note}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 cursor-pointer shrink-0"
+                      aria-label="ลบไฟล์แนบ"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+                {attachingFile && (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-brand-200 bg-brand-50 px-2.5 py-1.5 text-xs text-brand-800">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>กำลังอัปโหลดและให้ AI อ่านไฟล์...</span>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="flex items-end gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={running || attachingFile}
+                  onClick={() => chatFileRef.current?.click()}
+                  title="แนบไฟล์เอกสาร (PDF, Word .docx, TXT, CSV, วิดีโอ)"
+                  aria-label="แนบไฟล์เอกสาร"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={running || attachingFile}
+                  onClick={() => chatImageRef.current?.click()}
+                  title="แนบรูปภาพ (ให้ AI อ่านข้อมูลในภาพ หรือใช้เป็นรูปปก/ภาพประกอบ)"
+                  aria-label="แนบรูปภาพ"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                </button>
+              </div>
               <Textarea
                 value={input}
                 rows={2}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData?.files || []);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void handleAttachFiles(files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
@@ -802,13 +966,18 @@ export const AgentWorkspace: React.FC<Props> = ({
                 }}
                 placeholder={
                   project?.draft.content
-                    ? 'สั่งต่อ เช่น "ปรับให้กระชับขึ้น" "ทำรูปปก" "เผยแพร่เลย"'
-                    : 'พิมพ์โจทย์ เช่น "ช่วยเขียนบทความเรื่อง..."'
+                    ? 'พิมพ์สั่งต่อ หรือกดแนบไฟล์เอกสาร/รูปภาพ (ลากวาง หรือ Cmd+V วางรูปได้)...'
+                    : 'พิมพ์โจทย์ หรือแนบเอกสาร/รูปภาพต้นฉบับให้ทีม AI ทำข่าว...'
                 }
                 disabled={running}
                 className="resize-none"
               />
-              <Button type="submit" variant="primary" disabled={!input.trim() || sending || running} aria-label="ส่ง">
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={(!input.trim() && attachments.length === 0) || sending || running || attachingFile}
+                aria-label="ส่ง"
+              >
                 <SendHorizontal className="h-4 w-4" />
               </Button>
             </div>

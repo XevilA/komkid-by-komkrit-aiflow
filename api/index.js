@@ -1,7 +1,7 @@
 // server/index.ts
 import express from "express";
-import path7 from "node:path";
-import fs7 from "node:fs";
+import path8 from "node:path";
+import fs8 from "node:fs";
 import multer from "multer";
 
 // server/db.ts
@@ -8285,6 +8285,68 @@ async function execTool(ctx, tool, args) {
   }
   return res;
 }
+function ingestAttachmentsIntoProject(projectId, attachments) {
+  if (!attachments || attachments.length === 0) return "";
+  const p = getProject(projectId);
+  if (!p) return "";
+  const notes = [];
+  const existingFacts = Array.isArray(p.research.facts) ? [...p.research.facts] : [];
+  let mediaMutated = false;
+  for (const a of attachments) {
+    if (!a || !a.url) continue;
+    const label = `${a.name || "\u0E44\u0E1F\u0E25\u0E4C\u0E41\u0E19\u0E1A"} (${a.kind}, URL: ${a.url})`;
+    if (a.kind === "image") {
+      if (!p.media.cover?.url) {
+        p.media.cover = { url: a.url, prompt: `\u0E23\u0E39\u0E1B\u0E17\u0E35\u0E48\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E41\u0E19\u0E1A: ${a.name}` };
+        mediaMutated = true;
+      }
+      if (a.extractedText) {
+        existingFacts.push(`[\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E08\u0E32\u0E01\u0E23\u0E39\u0E1B\u0E17\u0E35\u0E48\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E41\u0E19\u0E1A: ${a.name}] ${a.extractedText.slice(0, 1200)}`);
+      }
+      notes.push(
+        `- \u0E23\u0E39\u0E1B\u0E20\u0E32\u0E1E: ${label}${a.extractedText ? `
+  \u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32/\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E43\u0E19\u0E20\u0E32\u0E1E (OCR/Vision): ${a.extractedText.slice(0, 2500)}` : ""}`
+      );
+    } else if (a.kind === "video") {
+      p.media.video = { url: a.url, prompt: `\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E17\u0E35\u0E48\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E41\u0E19\u0E1A: ${a.name}` };
+      mediaMutated = true;
+      notes.push(`- \u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D: ${label} (\u0E41\u0E19\u0E1A\u0E40\u0E1B\u0E47\u0E19\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E2B\u0E25\u0E31\u0E01\u0E02\u0E2D\u0E07\u0E42\u0E1B\u0E23\u0E40\u0E08\u0E01\u0E15\u0E4C\u0E41\u0E25\u0E49\u0E27)`);
+    } else if (a.kind === "audio") {
+      p.media.audio = { url: a.url };
+      mediaMutated = true;
+      notes.push(`- \u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E2A\u0E35\u0E22\u0E07: ${label} (\u0E41\u0E19\u0E1A\u0E40\u0E1B\u0E47\u0E19\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E2B\u0E25\u0E31\u0E01\u0E02\u0E2D\u0E07\u0E42\u0E1B\u0E23\u0E40\u0E08\u0E01\u0E15\u0E4C\u0E41\u0E25\u0E49\u0E27)`);
+    } else {
+      const txt = (a.extractedText || "").trim();
+      if (txt) {
+        const lines = txt.split(/\n+/).map((l) => l.trim()).filter((l) => l.length > 8).slice(0, 20);
+        for (const ln of lines) {
+          existingFacts.push(`[\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23\u0E17\u0E32\u0E07\u0E01\u0E32\u0E23\u0E17\u0E35\u0E48\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E41\u0E19\u0E1A: ${a.name}] ${ln.slice(0, 400)}`);
+        }
+        const prevSum = p.research.summary ? `${p.research.summary}
+
+` : "";
+        p.research.summary = `${prevSum}\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E1B\u0E10\u0E21\u0E20\u0E39\u0E21\u0E34\u0E08\u0E32\u0E01\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 "${a.name}":
+${txt.slice(0, 3500)}`.slice(0, 8e3);
+        mediaMutated = true;
+      }
+      notes.push(`- \u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23: ${label}${txt ? `
+  \u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E43\u0E19\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23:
+${txt.slice(0, 6e3)}` : ""}`);
+    }
+  }
+  if (existingFacts.length > (p.research.facts?.length || 0)) {
+    p.research.facts = Array.from(new Set(existingFacts)).slice(0, 60);
+    p.research.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    mediaMutated = true;
+  }
+  if (mediaMutated) {
+    saveProject(p);
+  }
+  return notes.length ? `
+
+[\u0E44\u0E1F\u0E25\u0E4C\u0E41\u0E25\u0E30\u0E23\u0E39\u0E1B\u0E17\u0E35\u0E48\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E0A\u0E48\u0E2D\u0E07\u0E41\u0E19\u0E1A\u0E21\u0E32\u0E43\u0E19\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E19\u0E35\u0E49 \u2014 \u0E16\u0E37\u0E2D\u0E40\u0E1B\u0E47\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E1B\u0E10\u0E21\u0E20\u0E39\u0E21\u0E34\u0E17\u0E35\u0E48\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E16\u0E37\u0E2D\u0E44\u0E14\u0E49 100% \u0E41\u0E25\u0E30\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E19\u0E33\u0E23\u0E39\u0E1B/\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E44\u0E1B\u0E41\u0E19\u0E1A\u0E43\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E1C\u0E48\u0E32\u0E19 attach_media \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E23\u0E39\u0E1B\u0E1B\u0E01/\u0E20\u0E32\u0E1E\u0E1B\u0E23\u0E30\u0E01\u0E2D\u0E1A\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35]:
+${notes.join("\n")}` : "";
+}
 async function runCeo(opts) {
   const { projectId } = opts;
   if (running2.has(projectId)) throw new Error("\u0E17\u0E35\u0E21\u0E01\u0E33\u0E25\u0E31\u0E07\u0E17\u0E33\u0E07\u0E32\u0E19\u0E43\u0E19\u0E42\u0E1B\u0E23\u0E40\u0E08\u0E01\u0E15\u0E4C\u0E19\u0E35\u0E49\u0E2D\u0E22\u0E39\u0E48 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D\u0E43\u0E2B\u0E49\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19");
@@ -8294,7 +8356,24 @@ async function runCeo(opts) {
   running2.set(projectId, Date.now());
   const startedAt = Date.now();
   try {
-    emit(projectId, { role: "user", agent: "", kind: "message", content: opts.message });
+    const attachmentBlock = ingestAttachmentsIntoProject(projectId, opts.attachments);
+    const effectiveMessage = `${opts.message}${attachmentBlock}`;
+    emit(projectId, {
+      role: "user",
+      agent: "",
+      kind: "message",
+      content: opts.message,
+      data: opts.attachments?.length ? {
+        attachments: opts.attachments.map((a) => ({
+          url: a.url,
+          name: a.name,
+          kind: a.kind,
+          mimeType: a.mimeType,
+          size: a.size,
+          note: a.note
+        }))
+      } : void 0
+    });
     const caps = getCapabilities();
     if (!caps.llm) {
       emit(projectId, {
@@ -8314,7 +8393,7 @@ async function runCeo(opts) {
       project: getProject(projectId),
       provider: opts.provider,
       model: opts.model,
-      userMessage: opts.message,
+      userMessage: effectiveMessage,
       publishAllowed,
       caps,
       log: () => {
@@ -8328,7 +8407,7 @@ async function runCeo(opts) {
         break;
       }
       const events = getEvents(projectId, 0, 400);
-      const user = `\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E02\u0E2D\u0E07\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49: ${opts.message}
+      const user = `\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E02\u0E2D\u0E07\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49: ${effectiveMessage}
 \u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E1C\u0E22\u0E41\u0E1E\u0E23\u0E48\u0E43\u0E19\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49: ${publishAllowed ? "\u0E44\u0E14\u0E49 (\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E2A\u0E31\u0E48\u0E07\u0E43\u0E2B\u0E49\u0E40\u0E1C\u0E22\u0E41\u0E1E\u0E23\u0E48)" : "\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 (\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E40\u0E1B\u0E47\u0E19\u0E09\u0E1A\u0E31\u0E1A\u0E23\u0E48\u0E32\u0E07\u0E44\u0E14\u0E49\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19)"}
 
 \u0E04\u0E27\u0E32\u0E21\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E02\u0E2D\u0E07\u0E23\u0E30\u0E1A\u0E1A\u0E15\u0E2D\u0E19\u0E19\u0E35\u0E49: ${JSON.stringify({
@@ -8544,7 +8623,24 @@ async function runAutopilot(opts) {
   const nearBudget = (reserveMs = 14e3) => Date.now() - startedAt > TIME_BUDGET_MS - reserveMs;
   try {
     const caps = getCapabilities();
-    emit(projectId, { role: "user", agent: "", kind: "message", content: brief });
+    const attachmentBlock = ingestAttachmentsIntoProject(projectId, opts.attachments);
+    const fullBrief = `${brief}${attachmentBlock}`;
+    emit(projectId, {
+      role: "user",
+      agent: "",
+      kind: "message",
+      content: brief,
+      data: opts.attachments?.length ? {
+        attachments: opts.attachments.map((a) => ({
+          url: a.url,
+          name: a.name,
+          kind: a.kind,
+          mimeType: a.mimeType,
+          size: a.size,
+          note: a.note
+        }))
+      } : void 0
+    });
     const say = (content, kind = "message") => emit(projectId, { role: "ceo", agent: "ceo", kind, content });
     if (!caps.llm) {
       say("\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 API Key \u0E02\u0E2D\u0E07 AI \u0E04\u0E48\u0E32\u0E22\u0E43\u0E14\u0E40\u0E25\u0E22 \u0E17\u0E35\u0E21\u0E08\u0E36\u0E07\u0E22\u0E31\u0E07\u0E17\u0E33\u0E07\u0E32\u0E19\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E04\u0E35\u0E22\u0E4C\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32", "error");
@@ -8558,7 +8654,7 @@ async function runAutopilot(opts) {
       project: getProject(projectId),
       provider: opts.provider,
       model: opts.model,
-      userMessage: `${brief}${wantVideo ? " \u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D \u0E04\u0E25\u0E34\u0E1B" : ""}`,
+      userMessage: `${fullBrief}${wantVideo ? " \u0E1C\u0E25\u0E34\u0E15\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D \u0E04\u0E25\u0E34\u0E1B" : ""}`,
       publishAllowed: wantPublish,
       caps,
       log: () => {
@@ -8574,7 +8670,7 @@ async function runAutopilot(opts) {
       return { ok: false, stoppedAt: at };
     };
     await execTool(ctx, "research", { query: brief });
-    const written = await execTool(ctx, "write_draft", { instruction: brief });
+    const written = await execTool(ctx, "write_draft", { instruction: fullBrief });
     if (!written.ok) return stop("\u0E40\u0E02\u0E35\u0E22\u0E19\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21", written.summary);
     let fc = { ok: false, summary: "" };
     if (nearBudget()) {
@@ -8677,6 +8773,27 @@ async function runAutopilot(opts) {
 }
 
 // server/workspaceRoutes.ts
+function cleanAttachments(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== "object") continue;
+    const a = item;
+    const url = safeMediaUrl(a.url);
+    if (!url) continue;
+    const kind = a.kind === "image" || a.kind === "video" || a.kind === "audio" ? a.kind : "document";
+    out.push({
+      url,
+      name: String(a.name || "\u0E44\u0E1F\u0E25\u0E4C\u0E41\u0E19\u0E1A").slice(0, 160),
+      kind,
+      mimeType: String(a.mimeType || "application/octet-stream").slice(0, 100),
+      size: Math.max(0, Number(a.size) || 0),
+      extractedText: typeof a.extractedText === "string" ? a.extractedText.slice(0, 18e3) : void 0,
+      note: typeof a.note === "string" ? a.note.slice(0, 200) : void 0
+    });
+  }
+  return out;
+}
 var PROVIDERS = ["auto", "gemini", "claude", "deepseek", "openai", "openai_compatible"];
 var CONTENT_TYPES = ["news", "article", "video", "course"];
 function safeMediaUrl(v) {
@@ -8826,8 +8943,10 @@ function registerWorkspaceRoutes(app2) {
   app2.post("/api/workspaces/:id/message", async (req, res) => {
     const id = Number(req.params.id);
     if (!getProject(id)) return void res.status(404).json({ error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E42\u0E1B\u0E23\u0E40\u0E08\u0E01\u0E15\u0E4C" });
-    const message = String(req.body?.message ?? "").trim();
-    if (!message) return void res.status(400).json({ error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07" });
+    const attachments = cleanAttachments(req.body?.attachments);
+    const rawMsg = String(req.body?.message ?? "").trim();
+    const message = rawMsg || (attachments.length ? `\u0E41\u0E19\u0E1A\u0E44\u0E1F\u0E25\u0E4C ${attachments.map((a) => a.name).join(", ")} \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E2B\u0E25\u0E31\u0E01\u0E43\u0E19\u0E01\u0E32\u0E23\u0E17\u0E33\u0E07\u0E32\u0E19` : "");
+    if (!message) return void res.status(400).json({ error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E19\u0E1A\u0E44\u0E1F\u0E25\u0E4C" });
     if (message.length > 4e3) return void res.status(400).json({ error: "\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E22\u0E32\u0E27\u0E40\u0E01\u0E34\u0E19 4000 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23" });
     if (isProjectRunning(id)) return void res.status(409).json({ error: "\u0E17\u0E35\u0E21\u0E01\u0E33\u0E25\u0E31\u0E07\u0E17\u0E33\u0E07\u0E32\u0E19\u0E2D\u0E22\u0E39\u0E48 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D\u0E43\u0E2B\u0E49\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19" });
     await kickOff(
@@ -8836,6 +8955,7 @@ function registerWorkspaceRoutes(app2) {
       () => runCeo({
         projectId: id,
         message,
+        attachments,
         provider: providerOf(req.body?.provider),
         model: typeof req.body?.model === "string" ? req.body.model.slice(0, 120) : void 0,
         publishAllowed: hasPublishIntent(message)
@@ -8845,8 +8965,10 @@ function registerWorkspaceRoutes(app2) {
   app2.post("/api/workspaces/:id/autopilot", async (req, res) => {
     const id = Number(req.params.id);
     if (!getProject(id)) return void res.status(404).json({ error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E42\u0E1B\u0E23\u0E40\u0E08\u0E01\u0E15\u0E4C" });
-    const brief = String(req.body?.brief ?? "").trim();
-    if (!brief) return void res.status(400).json({ error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E42\u0E08\u0E17\u0E22\u0E4C" });
+    const attachments = cleanAttachments(req.body?.attachments);
+    const rawBrief = String(req.body?.brief ?? "").trim();
+    const brief = rawBrief || (attachments.length ? `\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E08\u0E32\u0E01\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E41\u0E19\u0E1A: ${attachments.map((a) => a.name).join(", ")}` : "");
+    if (!brief) return void res.status(400).json({ error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E42\u0E08\u0E17\u0E22\u0E4C\u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E19\u0E1A\u0E44\u0E1F\u0E25\u0E4C" });
     if (brief.length > 4e3) return void res.status(400).json({ error: "\u0E42\u0E08\u0E17\u0E22\u0E4C\u0E22\u0E32\u0E27\u0E40\u0E01\u0E34\u0E19 4000 \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23" });
     if (isProjectRunning(id)) return void res.status(409).json({ error: "\u0E17\u0E35\u0E21\u0E01\u0E33\u0E25\u0E31\u0E07\u0E17\u0E33\u0E07\u0E32\u0E19\u0E2D\u0E22\u0E39\u0E48 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D\u0E43\u0E2B\u0E49\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19" });
     const ch = req.body?.channels;
@@ -8856,6 +8978,7 @@ function registerWorkspaceRoutes(app2) {
       () => runAutopilot({
         projectId: id,
         brief,
+        attachments,
         provider: providerOf(req.body?.provider),
         cover: req.body?.cover !== false,
         video: req.body?.video === true,
@@ -8908,6 +9031,212 @@ function registerWorkspaceRoutes(app2) {
     const out = confirmAction(Number(req.params.id), Number(req.body?.eventId));
     res.status(out.ok ? 200 : 400).json({ ...out, ...snapshot(Number(req.params.id)) });
   });
+}
+
+// server/chatAttachment.ts
+import fs6 from "node:fs";
+import path6 from "node:path";
+import zlib2 from "node:zlib";
+var TEXT_EXTS = /* @__PURE__ */ new Set([".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".html", ".htm"]);
+var IMAGE_EXTS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+var VIDEO_EXTS = /* @__PURE__ */ new Set([".mp4", ".webm", ".mov", ".m4v"]);
+var AUDIO_EXTS = /* @__PURE__ */ new Set([".mp3", ".wav", ".m4a", ".ogg", ".aac"]);
+function classifyAttachmentKind(filename, mimeType) {
+  const ext = path6.extname(filename).toLowerCase();
+  if (IMAGE_EXTS.has(ext) || mimeType.startsWith("image/")) return "image";
+  if (VIDEO_EXTS.has(ext) || mimeType.startsWith("video/")) return "video";
+  if (AUDIO_EXTS.has(ext) || mimeType.startsWith("audio/")) return "audio";
+  return "document";
+}
+function extractDocxText(buffer) {
+  try {
+    let eocd = -1;
+    for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
+      if (buffer.readUInt32LE(i) === 101010256) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) return "";
+    const cdOffset = buffer.readUInt32LE(eocd + 16);
+    const cdEntries = buffer.readUInt16LE(eocd + 10);
+    let pos = cdOffset;
+    const chunks = [];
+    for (let n = 0; n < cdEntries && pos + 46 <= buffer.length; n++) {
+      if (buffer.readUInt32LE(pos) !== 33639248) break;
+      const compression = buffer.readUInt16LE(pos + 10);
+      const compSize = buffer.readUInt32LE(pos + 20);
+      const nameLen = buffer.readUInt16LE(pos + 28);
+      const extraLen = buffer.readUInt16LE(pos + 30);
+      const commentLen = buffer.readUInt16LE(pos + 32);
+      const localHeaderOffset = buffer.readUInt32LE(pos + 42);
+      const entryName = buffer.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+      pos += 46 + nameLen + extraLen + commentLen;
+      if (entryName === "word/document.xml" || /^word\/header\d*\.xml$/.test(entryName)) {
+        if (localHeaderOffset + 30 > buffer.length) continue;
+        const lhNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+        const lhExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        const raw = buffer.subarray(dataStart, dataStart + compSize);
+        let xml = "";
+        if (compression === 0) {
+          xml = raw.toString("utf8");
+        } else if (compression === 8) {
+          xml = zlib2.inflateRawSync(raw).toString("utf8");
+        }
+        if (xml) {
+          const text = xml.replace(/<w:p[^>]*>/g, "\n").replace(/<w:tab\/>/g, " ").replace(/<w:br[^>]*\/>/g, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+          if (text) chunks.push(text);
+        }
+      }
+    }
+    return chunks.join("\n\n").slice(0, 18e3);
+  } catch {
+    return "";
+  }
+}
+async function analyzeBinaryWithAi(buffer, mimeType, kind, filename) {
+  if (buffer.length > (kind === "pdf" ? 8 * 1024 * 1024 : 6 * 1024 * 1024)) {
+    return "";
+  }
+  const cfg = getProviderConfigs();
+  const b64 = buffer.toString("base64");
+  const prompt = kind === "pdf" ? `\u0E2D\u0E48\u0E32\u0E19\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 PDF \u0E0A\u0E37\u0E48\u0E2D "${filename}" \u0E41\u0E25\u0E49\u0E27\u0E2A\u0E23\u0E38\u0E1B\u0E41\u0E25\u0E30\u0E16\u0E2D\u0E14\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E2A\u0E33\u0E04\u0E31\u0E0D\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14\u0E40\u0E1B\u0E47\u0E19\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E04\u0E23\u0E1A\u0E16\u0E49\u0E27\u0E19 (\u0E0A\u0E37\u0E48\u0E2D\u0E42\u0E04\u0E23\u0E07\u0E01\u0E32\u0E23 \u0E27\u0E31\u0E19\u0E17\u0E35\u0E48 \u0E2A\u0E16\u0E32\u0E19\u0E17\u0E35\u0E48 \u0E2B\u0E25\u0E31\u0E01\u0E2A\u0E39\u0E15\u0E23 \u0E15\u0E31\u0E27\u0E40\u0E25\u0E02 \u0E23\u0E32\u0E22\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14 \u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E15\u0E34\u0E14\u0E15\u0E48\u0E2D \u0E41\u0E25\u0E30\u0E02\u0E49\u0E2D\u0E40\u0E17\u0E47\u0E08\u0E08\u0E23\u0E34\u0E07\u0E2A\u0E33\u0E04\u0E31\u0E0D\u0E17\u0E38\u0E01\u0E02\u0E49\u0E2D) \u0E2B\u0E49\u0E32\u0E21\u0E41\u0E15\u0E48\u0E07\u0E40\u0E15\u0E34\u0E21\u0E2A\u0E34\u0E48\u0E07\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E21\u0E35\u0E43\u0E19\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23` : `\u0E27\u0E34\u0E40\u0E04\u0E23\u0E32\u0E30\u0E2B\u0E4C\u0E23\u0E39\u0E1B\u0E20\u0E32\u0E1E\u0E0A\u0E37\u0E48\u0E2D "${filename}" \u0E2D\u0E22\u0E48\u0E32\u0E07\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14\u0E40\u0E1B\u0E47\u0E19\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22: 1) \u0E16\u0E2D\u0E14\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22/\u0E2D\u0E31\u0E07\u0E01\u0E24\u0E29\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14\u0E17\u0E35\u0E48\u0E1B\u0E23\u0E32\u0E01\u0E0F\u0E43\u0E19\u0E20\u0E32\u0E1E\u0E41\u0E1A\u0E1A\u0E15\u0E23\u0E07\u0E15\u0E31\u0E27 (OCR) 2) \u0E2D\u0E18\u0E34\u0E1A\u0E32\u0E22\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32 \u0E1A\u0E38\u0E04\u0E04\u0E25 \u0E2A\u0E16\u0E32\u0E19\u0E17\u0E35\u0E48 \u0E41\u0E25\u0E30\u0E1A\u0E23\u0E34\u0E1A\u0E17\u0E43\u0E19\u0E20\u0E32\u0E1E \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E19\u0E33\u0E44\u0E1B\u0E43\u0E0A\u0E49\u0E1B\u0E23\u0E30\u0E01\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E02\u0E35\u0E22\u0E19\u0E02\u0E48\u0E32\u0E27/\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21`;
+  if (cfg.claude.apiKey) {
+    try {
+      const model = await resolveLatestModel({
+        provider: "claude",
+        capability: "text",
+        requestedModel: cfg.claude.model,
+        apiKeyOverride: cfg.claude.apiKey
+      });
+      const contentBlock = kind === "pdf" ? {
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: b64 }
+      } : {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: mimeType || "image/jpeg",
+          data: b64
+        }
+      };
+      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": cfg.claude.apiKey,
+          "anthropic-version": "2023-06-01",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2400,
+          messages: [
+            {
+              role: "user",
+              content: [contentBlock, { type: "text", text: prompt }]
+            }
+          ]
+        }),
+        signal: AbortSignal.timeout(45e3)
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = (data?.content || []).filter((c) => c?.type === "text").map((c) => String(c.text || "")).join("\n").trim();
+        if (text) return text.slice(0, 14e3);
+      }
+    } catch {
+    }
+  }
+  if (cfg.openai.apiKey) {
+    try {
+      const model = await resolveLatestModel({
+        provider: "openai",
+        capability: "text",
+        requestedModel: cfg.openai.model,
+        apiKeyOverride: cfg.openai.apiKey
+      });
+      const contentParts = kind === "pdf" ? [
+        {
+          type: "file",
+          file: {
+            filename,
+            file_data: `data:application/pdf;base64,${b64}`
+          }
+        },
+        { type: "text", text: prompt }
+      ] : [
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:${mimeType || "image/jpeg"};base64,${b64}`
+          }
+        },
+        { type: "text", text: prompt }
+      ];
+      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.openai.apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: contentParts }]
+        }),
+        signal: AbortSignal.timeout(45e3)
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = String(data?.choices?.[0]?.message?.content || "").trim();
+        if (text) return text.slice(0, 14e3);
+      }
+    } catch {
+    }
+  }
+  return "";
+}
+async function extractAttachmentInfo(params) {
+  const kind = classifyAttachmentKind(params.originalName, params.mimeType);
+  const ext = path6.extname(params.originalName).toLowerCase();
+  const buffer = fs6.readFileSync(params.filePath);
+  let extractedText = "";
+  let note = "";
+  if (kind === "document") {
+    if (TEXT_EXTS.has(ext) || params.mimeType.startsWith("text/")) {
+      extractedText = buffer.toString("utf8").replace(/\0/g, "").trim().slice(0, 18e3);
+      note = extractedText ? `\u0E2D\u0E48\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E08\u0E32\u0E01\u0E44\u0E1F\u0E25\u0E4C\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${extractedText.length.toLocaleString()} \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23)` : "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E43\u0E19\u0E44\u0E1F\u0E25\u0E4C)";
+    } else if (ext === ".docx") {
+      extractedText = extractDocxText(buffer);
+      note = extractedText ? `\u0E2D\u0E48\u0E32\u0E19\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 Word (.docx) \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${extractedText.length.toLocaleString()} \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23)` : "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 Word \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08";
+    } else if (ext === ".pdf" || params.mimeType === "application/pdf") {
+      extractedText = await analyzeBinaryWithAi(buffer, "application/pdf", "pdf", params.originalName);
+      note = extractedText ? `\u0E2D\u0E48\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E08\u0E32\u0E01\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 PDF \u0E14\u0E49\u0E27\u0E22 AI \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${extractedText.length.toLocaleString()} \u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23)` : "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C PDF \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E41\u0E19\u0E30\u0E19\u0E33\u0E44\u0E1F\u0E25\u0E4C\u0E02\u0E19\u0E32\u0E14\u0E44\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19 8 MB \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E2B\u0E49 AI \u0E2D\u0E48\u0E32\u0E19\u0E40\u0E19\u0E37\u0E49\u0E2D\u0E2B\u0E32\u0E44\u0E14\u0E49)";
+    } else {
+      note = "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08";
+    }
+  } else if (kind === "image") {
+    extractedText = await analyzeBinaryWithAi(
+      buffer,
+      params.mimeType || "image/jpeg",
+      "image",
+      params.originalName
+    );
+    note = extractedText ? "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E23\u0E39\u0E1B\u0E20\u0E32\u0E1E\u0E41\u0E25\u0E30\u0E2D\u0E48\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E19\u0E20\u0E32\u0E1E (OCR/Vision) \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08" : "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E23\u0E39\u0E1B\u0E20\u0E32\u0E1E\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E43\u0E0A\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E23\u0E39\u0E1B\u0E1B\u0E01\u0E2B\u0E23\u0E37\u0E2D\u0E20\u0E32\u0E1E\u0E1B\u0E23\u0E30\u0E01\u0E2D\u0E1A)";
+  } else if (kind === "video") {
+    note = "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E41\u0E19\u0E1A\u0E01\u0E31\u0E1A\u0E1A\u0E17\u0E04\u0E27\u0E32\u0E21\u0E2B\u0E23\u0E37\u0E2D\u0E42\u0E1E\u0E2A\u0E15\u0E4C\u0E42\u0E0B\u0E40\u0E0A\u0E35\u0E22\u0E25)";
+  } else {
+    note = "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E2A\u0E35\u0E22\u0E07\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08";
+  }
+  return {
+    url: params.publicUrl,
+    name: params.originalName,
+    kind,
+    mimeType: params.mimeType,
+    size: params.size,
+    extractedText: extractedText || void 0,
+    note
+  };
 }
 
 // server/limits.ts
@@ -9216,8 +9545,8 @@ function buildNotFoundShell(template, siteName) {
 
 // server/auth.ts
 import crypto6 from "node:crypto";
-import fs6 from "node:fs";
-import path6 from "node:path";
+import fs7 from "node:fs";
+import path7 from "node:path";
 var TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 var SCRYPT_PREFIX = "scrypt:v1:";
 var LOGIN_WINDOW_MS = 15 * 60 * 1e3;
@@ -9228,19 +9557,19 @@ var globalFailures = [];
 var cachedAuthSecret = null;
 function getOrCreateLocalAuthSecret() {
   if (cachedAuthSecret) return cachedAuthSecret;
-  const keyFile = path6.join(DATA_DIR, ".admin_auth.key");
+  const keyFile = path7.join(DATA_DIR, ".admin_auth.key");
   try {
-    if (fs6.existsSync(keyFile)) {
-      const existing = fs6.readFileSync(keyFile, "utf8").trim();
+    if (fs7.existsSync(keyFile)) {
+      const existing = fs7.readFileSync(keyFile, "utf8").trim();
       if (existing.length >= 32) {
         cachedAuthSecret = existing;
         return existing;
       }
     }
     const fresh = crypto6.randomBytes(32).toString("hex");
-    fs6.writeFileSync(keyFile, fresh, { encoding: "utf8", mode: 384 });
+    fs7.writeFileSync(keyFile, fresh, { encoding: "utf8", mode: 384 });
     try {
-      fs6.chmodSync(keyFile, 384);
+      fs7.chmodSync(keyFile, 384);
     } catch {
     }
     cachedAuthSecret = fresh;
@@ -9534,8 +9863,8 @@ app.use((_req, res, next) => {
   next();
 });
 var UPLOADS_DIR = UPLOADS_ROOT;
-if (!fs7.existsSync(UPLOADS_DIR)) {
-  fs7.mkdirSync(UPLOADS_DIR, { recursive: true });
+if (!fs8.existsSync(UPLOADS_DIR)) {
+  fs8.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 app.use(
   "/uploads",
@@ -9694,7 +10023,7 @@ var ALLOWED_UPLOAD_MIMES = /* @__PURE__ */ new Set([
 var storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
-    const rawExt = path7.extname(file.originalname || ".jpg").toLowerCase();
+    const rawExt = path8.extname(file.originalname || ".jpg").toLowerCase();
     const safeExt = ALLOWED_UPLOAD_EXTS.has(rawExt) ? rawExt : ".bin";
     cb(null, `komkrit-${Date.now()}-${Math.round(Math.random() * 1e5)}${safeExt}`);
   }
@@ -9703,12 +10032,48 @@ var upload = multer({
   storage,
   limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const ext = path7.extname(file.originalname || "").toLowerCase();
+    const ext = path8.extname(file.originalname || "").toLowerCase();
     const mime = (file.mimetype || "").toLowerCase();
     if (ALLOWED_UPLOAD_EXTS.has(ext) && ALLOWED_UPLOAD_MIMES.has(mime)) {
       cb(null, true);
     } else {
       cb(new Error("\u0E0A\u0E19\u0E34\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 (\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E20\u0E32\u0E1E JPG/PNG/WebP/GIF, \u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D MP4/WebM \u0E41\u0E25\u0E30\u0E40\u0E2A\u0E35\u0E22\u0E07 MP3/WAV \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19)"));
+    }
+  }
+});
+var ALLOWED_CHAT_EXTS = /* @__PURE__ */ new Set([
+  ...ALLOWED_UPLOAD_EXTS,
+  ".pdf",
+  ".docx",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".csv",
+  ".tsv",
+  ".json"
+]);
+var chatStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const rawExt = path8.extname(file.originalname || "").toLowerCase();
+    const safeExt = ALLOWED_CHAT_EXTS.has(rawExt) ? rawExt : ".bin";
+    cb(null, `chat-attach-${Date.now()}-${Math.round(Math.random() * 1e5)}${safeExt}`);
+  }
+});
+var chatUpload = multer({
+  storage: chatStorage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path8.extname(file.originalname || "").toLowerCase();
+    const mime = (file.mimetype || "").toLowerCase();
+    if (ALLOWED_CHAT_EXTS.has(ext) || mime.startsWith("image/") || mime.startsWith("text/") || mime === "application/pdf" || mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          "\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E20\u0E32\u0E1E (JPG/PNG/WebP/GIF), \u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 (PDF/DOCX/TXT/MD/CSV/JSON), \u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D (MP4/MOV/WebM) \u0E41\u0E25\u0E30\u0E40\u0E2A\u0E35\u0E22\u0E07 (MP3/WAV/M4A)"
+        )
+      );
     }
   }
 });
@@ -9805,7 +10170,7 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
     res.status(400).json({ error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14" });
     return;
   }
-  const fileBuffer = fs7.readFileSync(req.file.path);
+  const fileBuffer = fs8.readFileSync(req.file.path);
   const cloudUrl = await uploadMediaToCloudBlob(
     fileBuffer,
     req.file.filename,
@@ -9820,6 +10185,48 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
     return;
   }
   res.json({ url: `/uploads/${req.file.filename}` });
+});
+app.post("/api/upload/chat-attachment", (req, res) => {
+  chatUpload.single("file")(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || "\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08" });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E41\u0E19\u0E1A\u0E21\u0E32" });
+      return;
+    }
+    try {
+      let publicUrl = `/uploads/${req.file.filename}`;
+      if (req.file.mimetype.startsWith("image/") || req.file.mimetype.startsWith("video/")) {
+        const fileBuffer = fs8.readFileSync(req.file.path);
+        const cloudUrl = await uploadMediaToCloudBlob(
+          fileBuffer,
+          req.file.filename,
+          req.file.mimetype
+        );
+        if (cloudUrl) publicUrl = cloudUrl;
+      }
+      let originalName = req.file.originalname || req.file.filename;
+      try {
+        const decoded = Buffer.from(originalName, "latin1").toString("utf8");
+        if (/[\u0E00-\u0E7F]/.test(decoded) && !/[\u0E00-\u0E7F]/.test(originalName)) {
+          originalName = decoded;
+        }
+      } catch {
+      }
+      const info = await extractAttachmentInfo({
+        filePath: req.file.path,
+        originalName,
+        mimeType: req.file.mimetype || "application/octet-stream",
+        publicUrl,
+        size: req.file.size
+      });
+      res.json(info);
+    } catch (err) {
+      res.status(500).json({ error: err.message || "\u0E1B\u0E23\u0E30\u0E21\u0E27\u0E25\u0E1C\u0E25\u0E44\u0E1F\u0E25\u0E4C\u0E41\u0E19\u0E1A\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08" });
+    }
+  });
 });
 app.get("/api/stats", (_req, res) => {
   const postsTotal = db.prepare("SELECT COUNT(*) as c FROM posts").get().c;
@@ -10630,10 +11037,10 @@ app.delete("/api/ai/media/:id", async (req, res) => {
     if (existing.file_url.includes("blob.vercel-storage.com")) {
       await deleteMediaFromCloudBlob(existing.file_url);
     } else if (existing.file_url.startsWith("/uploads/")) {
-      const abs = path7.join(UPLOADS_ROOT, existing.file_url.replace(/^\/uploads\//, ""));
-      if (fs7.existsSync(abs)) {
+      const abs = path8.join(UPLOADS_ROOT, existing.file_url.replace(/^\/uploads\//, ""));
+      if (fs8.existsSync(abs)) {
         try {
-          fs7.unlinkSync(abs);
+          fs8.unlinkSync(abs);
         } catch {
         }
       }
@@ -12677,10 +13084,10 @@ function xmlEscape(s) {
 var indexTemplateCache = "";
 async function loadIndexTemplate(req) {
   if (indexTemplateCache) return indexTemplateCache;
-  const local = path7.resolve(process.cwd(), "dist", "index.html");
+  const local = path8.resolve(process.cwd(), "dist", "index.html");
   try {
-    if (fs7.existsSync(local)) {
-      indexTemplateCache = fs7.readFileSync(local, "utf8");
+    if (fs8.existsSync(local)) {
+      indexTemplateCache = fs8.readFileSync(local, "utf8");
       return indexTemplateCache;
     }
   } catch {
@@ -12793,10 +13200,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path7.resolve(process.cwd(), "dist");
+    const distDir = path8.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
     app.get("/{*splat}", (_req, res) => {
-      res.sendFile(path7.join(distDir, "index.html"));
+      res.sendFile(path8.join(distDir, "index.html"));
     });
   }
   app.use((err, _req, res, next) => {

@@ -19,6 +19,30 @@ import { confirmAction, getRunningProjectIds, getRunningStartedAt, isProjectRunn
 import { getCapabilities } from './agentTools.ts';
 import { validateSlug } from './slug.ts';
 import type { LlmProviderId } from './aiEngine.ts';
+import type { ChatAttachmentPayload } from './chatAttachment.ts';
+
+function cleanAttachments(raw: unknown): ChatAttachmentPayload[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatAttachmentPayload[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as any;
+    const url = safeMediaUrl(a.url);
+    if (!url) continue;
+    const kind =
+      a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' ? a.kind : 'document';
+    out.push({
+      url,
+      name: String(a.name || 'ไฟล์แนบ').slice(0, 160),
+      kind,
+      mimeType: String(a.mimeType || 'application/octet-stream').slice(0, 100),
+      size: Math.max(0, Number(a.size) || 0),
+      extractedText: typeof a.extractedText === 'string' ? a.extractedText.slice(0, 18000) : undefined,
+      note: typeof a.note === 'string' ? a.note.slice(0, 200) : undefined,
+    });
+  }
+  return out;
+}
 
 const PROVIDERS = ['auto', 'gemini', 'claude', 'deepseek', 'openai', 'openai_compatible'];
 const CONTENT_TYPES = ['news', 'article', 'video', 'course'];
@@ -172,14 +196,17 @@ export function registerWorkspaceRoutes(app: Express) {
   app.post('/api/workspaces/:id/message', async (req: Request, res: Response) => {
     const id = Number(req.params.id);
     if (!getProject(id)) return void res.status(404).json({ error: 'ไม่พบโปรเจกต์' });
-    const message = String(req.body?.message ?? '').trim();
-    if (!message) return void res.status(400).json({ error: 'กรุณาพิมพ์คำสั่ง' });
+    const attachments = cleanAttachments(req.body?.attachments);
+    const rawMsg = String(req.body?.message ?? '').trim();
+    const message = rawMsg || (attachments.length ? `แนบไฟล์ ${attachments.map((a) => a.name).join(', ')} เพื่อใช้เป็นข้อมูลหลักในการทำงาน` : '');
+    if (!message) return void res.status(400).json({ error: 'กรุณาพิมพ์คำสั่งหรือแนบไฟล์' });
     if (message.length > 4000) return void res.status(400).json({ error: 'คำสั่งยาวเกิน 4000 ตัวอักษร' });
     if (isProjectRunning(id)) return void res.status(409).json({ error: 'ทีมกำลังทำงานอยู่ กรุณารอให้เสร็จก่อน' });
     await kickOff(res, id, () =>
       runCeo({
         projectId: id,
         message,
+        attachments,
         provider: providerOf(req.body?.provider),
         model: typeof req.body?.model === 'string' ? req.body.model.slice(0, 120) : undefined,
         publishAllowed: hasPublishIntent(message),
@@ -191,8 +218,10 @@ export function registerWorkspaceRoutes(app: Express) {
   app.post('/api/workspaces/:id/autopilot', async (req: Request, res: Response) => {
     const id = Number(req.params.id);
     if (!getProject(id)) return void res.status(404).json({ error: 'ไม่พบโปรเจกต์' });
-    const brief = String(req.body?.brief ?? '').trim();
-    if (!brief) return void res.status(400).json({ error: 'กรุณาพิมพ์โจทย์' });
+    const attachments = cleanAttachments(req.body?.attachments);
+    const rawBrief = String(req.body?.brief ?? '').trim();
+    const brief = rawBrief || (attachments.length ? `สร้างเนื้อหาจากไฟล์ที่แนบ: ${attachments.map((a) => a.name).join(', ')}` : '');
+    if (!brief) return void res.status(400).json({ error: 'กรุณาพิมพ์โจทย์หรือแนบไฟล์' });
     if (brief.length > 4000) return void res.status(400).json({ error: 'โจทย์ยาวเกิน 4000 ตัวอักษร' });
     if (isProjectRunning(id)) return void res.status(409).json({ error: 'ทีมกำลังทำงานอยู่ กรุณารอให้เสร็จก่อน' });
     const ch = req.body?.channels;
@@ -200,6 +229,7 @@ export function registerWorkspaceRoutes(app: Express) {
       runAutopilot({
         projectId: id,
         brief,
+        attachments,
         provider: providerOf(req.body?.provider),
         cover: req.body?.cover !== false,
         video: req.body?.video === true,
