@@ -49,18 +49,18 @@ async function resolveVideoBytes(videoUrl?: string): Promise<Buffer | null> {
   return null;
 }
 
-function resolvePublicMediaUrl(url?: string): string {
-  const clean = (url || '').trim();
-  if (!clean) return '';
-  if (/^https:\/\//i.test(clean)) return clean;
-  if (!clean.startsWith('/')) return '';
+export function resolvePublicSiteBase(): string {
   let base = (process.env.PUBLIC_SITE_URL || '').trim().replace(/\/$/, '');
   if (!base) {
     try {
-      const row = db.prepare('SELECT primary_domain FROM site_config WHERE id = 1').get() as
-        | { primary_domain?: string }
+      const row = db.prepare('SELECT config_json FROM site_config WHERE id = 1').get() as
+        | { config_json?: string }
         | undefined;
-      const dom = String(row?.primary_domain || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+      const cfg = row?.config_json ? JSON.parse(row.config_json) : {};
+      const dom = String(cfg?.primaryDomain || '')
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/$/, '');
       if (dom && !/^localhost|^127\./i.test(dom)) {
         base = `https://${dom}`;
       }
@@ -68,7 +68,30 @@ function resolvePublicMediaUrl(url?: string): string {
       /* ignore */
     }
   }
+  return base || 'https://komkid.in.th';
+}
+
+function resolvePublicMediaUrl(url?: string): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  if (/^https:\/\//i.test(clean)) return clean;
+  if (!clean.startsWith('/')) return '';
+  const base = resolvePublicSiteBase();
   return base ? `${base}${clean}` : '';
+}
+
+function resolveLocalFilePath(url?: string): string | null {
+  const clean = (url || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('/uploads/')) {
+    const abs = path.join(UPLOADS_ROOT, clean.replace(/^\/uploads\//, ''));
+    if (fs.existsSync(abs)) return abs;
+  }
+  if (clean.startsWith('/images/')) {
+    const pubAbs = path.resolve(process.cwd(), 'public', clean.replace(/^\//, ''));
+    if (fs.existsSync(pubAbs)) return pubAbs;
+  }
+  return null;
 }
 
 export async function dispatchSingleChannelReal(
@@ -342,40 +365,79 @@ export async function dispatchSingleChannelReal(
     const fullMessage = `${input.title}\n\n${input.content}`;
     const resolvedVideo = resolvePublicMediaUrl(input.videoUrl);
     const resolvedPhoto = resolvePublicMediaUrl(input.coverImage);
-    const hasPublicVideo = Boolean(resolvedVideo);
-    const hasPublicPhoto = Boolean(resolvedPhoto);
+    const localVideoPath = resolveLocalFilePath(input.videoUrl);
+    const localPhotoPath = resolveLocalFilePath(input.coverImage);
+    const hasVideo = Boolean(resolvedVideo || localVideoPath);
+    const hasPhoto = Boolean(resolvedPhoto || localPhotoPath);
 
-    const fbEndpoint = hasPublicVideo
-      ? `https://graph-video.facebook.com/v21.0/${targetId}/videos`
-      : hasPublicPhoto
-      ? `https://graph.facebook.com/v21.0/${targetId}/photos`
-      : `https://graph.facebook.com/v21.0/${targetId}/feed`;
+    let fbResp: Response;
+    let fbData: any = {};
+    let mediaKindLabel = 'ข้อความ';
 
-    const fbPayload = hasPublicVideo
-      ? {
-          file_url: resolvedVideo,
-          title: input.title,
-          description: fullMessage,
-          access_token: token,
-        }
-      : hasPublicPhoto
-      ? {
-          url: resolvedPhoto,
-          caption: fullMessage,
-          access_token: token,
-        }
-      : {
+    if (hasVideo) {
+      mediaKindLabel = 'วิดีโอ';
+      if (localVideoPath) {
+        const bytes = fs.readFileSync(localVideoPath);
+        const fd = new FormData();
+        fd.append('source', new Blob([bytes], { type: 'video/mp4' }), path.basename(localVideoPath));
+        fd.append('title', input.title.slice(0, 250));
+        fd.append('description', fullMessage);
+        fd.append('access_token', token);
+        fbResp = await fetch(`https://graph-video.facebook.com/v21.0/${targetId}/videos`, {
+          method: 'POST',
+          body: fd,
+        });
+      } else {
+        fbResp = await fetch(`https://graph-video.facebook.com/v21.0/${targetId}/videos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file_url: resolvedVideo,
+            title: input.title,
+            description: fullMessage,
+            access_token: token,
+          }),
+        });
+      }
+      fbData = await fbResp.json().catch(() => ({}));
+    } else if (hasPhoto) {
+      mediaKindLabel = 'รูปภาพ';
+      if (localPhotoPath) {
+        const bytes = fs.readFileSync(localPhotoPath);
+        const ext = path.extname(localPhotoPath).toLowerCase();
+        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        const fd = new FormData();
+        fd.append('source', new Blob([bytes], { type: mime }), path.basename(localPhotoPath));
+        fd.append('caption', fullMessage);
+        fd.append('access_token', token);
+        fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/photos`, {
+          method: 'POST',
+          body: fd,
+        });
+      } else {
+        fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/photos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: resolvedPhoto,
+            caption: fullMessage,
+            access_token: token,
+          }),
+        });
+      }
+      fbData = await fbResp.json().catch(() => ({}));
+    } else {
+      fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/feed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           message: fullMessage,
           access_token: token,
-        };
+        }),
+      });
+      fbData = await fbResp.json().catch(() => ({}));
+    }
 
-    const fbResp = await fetch(fbEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fbPayload),
-    });
-
-    const fbData = (await fbResp.json()) as any;
     if (!fbResp.ok) {
       return {
         channelKey: 'facebook',
@@ -396,7 +458,7 @@ export async function dispatchSingleChannelReal(
       mode: 'live_api',
       status: 'published',
       externalUrl: postIdOut ? `https://facebook.com/${postIdOut}` : '',
-      responseNote: `โพสต์ขึ้น Facebook Page จริงสำเร็จ (Post ID: ${postIdOut})`,
+      responseNote: `โพสต์${mediaKindLabel}ขึ้น Facebook Page จริงสำเร็จ (Post ID: ${postIdOut})`,
     };
   }
 

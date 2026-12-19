@@ -2955,17 +2955,25 @@ async function generateRealVideo(params) {
     );
   }
   const requestedEngine = params.engine?.trim() || getSettingValue("gemini_video_model") || getSettingValue("vertex_veo_model");
-  const engine = geminiKey ? await resolveLatestModel({
-    provider: "gemini",
-    capability: "video",
-    requestedModel: requestedEngine,
-    apiKeyOverride: geminiKey
-  }) : await resolveLatestModel({
-    provider: "vertex_veo",
-    capability: "video",
-    requestedModel: requestedEngine,
-    apiKeyOverride: accessToken
-  });
+  let engine = "";
+  try {
+    engine = geminiKey ? await resolveLatestModel({
+      provider: "gemini",
+      capability: "video",
+      requestedModel: requestedEngine,
+      apiKeyOverride: geminiKey
+    }) : await resolveLatestModel({
+      provider: "vertex_veo",
+      capability: "video",
+      requestedModel: requestedEngine,
+      apiKeyOverride: accessToken
+    });
+  } catch (veoLookupErr) {
+    if (openaiKey && isLocalFfmpegAvailable()) {
+      return await generateRealVideo({ ...params, engine: "openai-ffmpeg-motion" });
+    }
+    throw veoLookupErr;
+  }
   const geminiMethods = geminiKey ? await getGeminiModelMethods(geminiKey, engine) : [];
   const isLongRunningVeo = geminiMethods.includes("predictLongRunning") || /^veo/i.test(engine);
   const resolution = params.resolution || "720p";
@@ -6370,23 +6378,41 @@ async function resolveVideoBytes(videoUrl) {
   }
   return null;
 }
-function resolvePublicMediaUrl(url) {
-  const clean = (url || "").trim();
-  if (!clean) return "";
-  if (/^https:\/\//i.test(clean)) return clean;
-  if (!clean.startsWith("/")) return "";
+function resolvePublicSiteBase() {
   let base = (process.env.PUBLIC_SITE_URL || "").trim().replace(/\/$/, "");
   if (!base) {
     try {
-      const row2 = db.prepare("SELECT primary_domain FROM site_config WHERE id = 1").get();
-      const dom = String(row2?.primary_domain || "").trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
+      const row2 = db.prepare("SELECT config_json FROM site_config WHERE id = 1").get();
+      const cfg = row2?.config_json ? JSON.parse(row2.config_json) : {};
+      const dom = String(cfg?.primaryDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
       if (dom && !/^localhost|^127\./i.test(dom)) {
         base = `https://${dom}`;
       }
     } catch {
     }
   }
+  return base || "https://komkid.in.th";
+}
+function resolvePublicMediaUrl(url) {
+  const clean = (url || "").trim();
+  if (!clean) return "";
+  if (/^https:\/\//i.test(clean)) return clean;
+  if (!clean.startsWith("/")) return "";
+  const base = resolvePublicSiteBase();
   return base ? `${base}${clean}` : "";
+}
+function resolveLocalFilePath(url) {
+  const clean = (url || "").trim();
+  if (!clean) return null;
+  if (clean.startsWith("/uploads/")) {
+    const abs = path4.join(UPLOADS_ROOT, clean.replace(/^\/uploads\//, ""));
+    if (fs4.existsSync(abs)) return abs;
+  }
+  if (clean.startsWith("/images/")) {
+    const pubAbs = path4.resolve(process.cwd(), "public", clean.replace(/^\//, ""));
+    if (fs4.existsSync(pubAbs)) return pubAbs;
+  }
+  return null;
 }
 async function dispatchSingleChannelReal(input) {
   const cfg = db.prepare("SELECT * FROM channel_configs WHERE channel_key = ?").get(input.channelKey);
@@ -6608,28 +6634,76 @@ ${input.content.slice(0, 4500)}`
 ${input.content}`;
     const resolvedVideo = resolvePublicMediaUrl(input.videoUrl);
     const resolvedPhoto = resolvePublicMediaUrl(input.coverImage);
-    const hasPublicVideo = Boolean(resolvedVideo);
-    const hasPublicPhoto = Boolean(resolvedPhoto);
-    const fbEndpoint = hasPublicVideo ? `https://graph-video.facebook.com/v21.0/${targetId}/videos` : hasPublicPhoto ? `https://graph.facebook.com/v21.0/${targetId}/photos` : `https://graph.facebook.com/v21.0/${targetId}/feed`;
-    const fbPayload = hasPublicVideo ? {
-      file_url: resolvedVideo,
-      title: input.title,
-      description: fullMessage,
-      access_token: token
-    } : hasPublicPhoto ? {
-      url: resolvedPhoto,
-      caption: fullMessage,
-      access_token: token
-    } : {
-      message: fullMessage,
-      access_token: token
-    };
-    const fbResp = await fetch(fbEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(fbPayload)
-    });
-    const fbData = await fbResp.json();
+    const localVideoPath = resolveLocalFilePath(input.videoUrl);
+    const localPhotoPath = resolveLocalFilePath(input.coverImage);
+    const hasVideo = Boolean(resolvedVideo || localVideoPath);
+    const hasPhoto = Boolean(resolvedPhoto || localPhotoPath);
+    let fbResp;
+    let fbData = {};
+    let mediaKindLabel = "\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21";
+    if (hasVideo) {
+      mediaKindLabel = "\u0E27\u0E34\u0E14\u0E35\u0E42\u0E2D";
+      if (localVideoPath) {
+        const bytes = fs4.readFileSync(localVideoPath);
+        const fd = new FormData();
+        fd.append("source", new Blob([bytes], { type: "video/mp4" }), path4.basename(localVideoPath));
+        fd.append("title", input.title.slice(0, 250));
+        fd.append("description", fullMessage);
+        fd.append("access_token", token);
+        fbResp = await fetch(`https://graph-video.facebook.com/v21.0/${targetId}/videos`, {
+          method: "POST",
+          body: fd
+        });
+      } else {
+        fbResp = await fetch(`https://graph-video.facebook.com/v21.0/${targetId}/videos`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            file_url: resolvedVideo,
+            title: input.title,
+            description: fullMessage,
+            access_token: token
+          })
+        });
+      }
+      fbData = await fbResp.json().catch(() => ({}));
+    } else if (hasPhoto) {
+      mediaKindLabel = "\u0E23\u0E39\u0E1B\u0E20\u0E32\u0E1E";
+      if (localPhotoPath) {
+        const bytes = fs4.readFileSync(localPhotoPath);
+        const ext = path4.extname(localPhotoPath).toLowerCase();
+        const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+        const fd = new FormData();
+        fd.append("source", new Blob([bytes], { type: mime }), path4.basename(localPhotoPath));
+        fd.append("caption", fullMessage);
+        fd.append("access_token", token);
+        fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/photos`, {
+          method: "POST",
+          body: fd
+        });
+      } else {
+        fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/photos`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: resolvedPhoto,
+            caption: fullMessage,
+            access_token: token
+          })
+        });
+      }
+      fbData = await fbResp.json().catch(() => ({}));
+    } else {
+      fbResp = await fetch(`https://graph.facebook.com/v21.0/${targetId}/feed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: fullMessage,
+          access_token: token
+        })
+      });
+      fbData = await fbResp.json().catch(() => ({}));
+    }
     if (!fbResp.ok) {
       return {
         channelKey: "facebook",
@@ -6647,7 +6721,7 @@ ${input.content}`;
       mode: "live_api",
       status: "published",
       externalUrl: postIdOut ? `https://facebook.com/${postIdOut}` : "",
-      responseNote: `\u0E42\u0E1E\u0E2A\u0E15\u0E4C\u0E02\u0E36\u0E49\u0E19 Facebook Page \u0E08\u0E23\u0E34\u0E07\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (Post ID: ${postIdOut})`
+      responseNote: `\u0E42\u0E1E\u0E2A\u0E15\u0E4C${mediaKindLabel}\u0E02\u0E36\u0E49\u0E19 Facebook Page \u0E08\u0E23\u0E34\u0E07\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (Post ID: ${postIdOut})`
     };
   }
   if (input.channelKey === "instagram") {
@@ -7438,17 +7512,32 @@ ${line}`;
         };
       }
       const d = ctx.project.draft;
-      const prompt = str(args.prompt, 900) || d.suggestedVideoPrompt || `Cinematic 8-second establishing shot illustrating "${d.title || ctx.project.brief}", Thai education setting, natural light, smooth camera movement, no text`;
-      const asset = await generateRealVideo({
-        prompt,
-        aspectRatio: "16:9",
-        durationSec: 8,
-        resolution: "720p",
-        workflowId: ctx.project.workflowId,
-        thaiSummary: d.title,
-        reviewStatus: "approved"
-      });
-      ctx.project.media.video = { url: asset.fileUrl, assetId: asset.id, prompt };
+      let asset;
+      let usedPrompt = "";
+      if (ctx.caps.heygen) {
+        const thaiScript = (ctx.project.videoPlan?.clips || []).map((c) => c.narration).filter(Boolean).join(" ") || `${d.title || ctx.project.brief} ${d.excerpt || ""}`.trim();
+        usedPrompt = thaiScript;
+        asset = await generateHeyGenAvatarVideo({
+          script: thaiScript,
+          aspectRatio: "16:9",
+          caption: true,
+          workflowId: ctx.project.workflowId,
+          thaiSummary: d.title,
+          reviewStatus: "approved"
+        });
+      } else {
+        usedPrompt = str(args.prompt, 900) || d.suggestedVideoPrompt || `Cinematic 8-second establishing shot illustrating "${d.title || ctx.project.brief}", Thai education setting, natural light, smooth camera movement, no text`;
+        asset = await generateRealVideo({
+          prompt: usedPrompt,
+          aspectRatio: "16:9",
+          durationSec: 8,
+          resolution: "720p",
+          workflowId: ctx.project.workflowId,
+          thaiSummary: d.title,
+          reviewStatus: "approved"
+        });
+      }
+      ctx.project.media.video = { url: asset.fileUrl, assetId: asset.id, prompt: usedPrompt };
       ctx.project.draft.contentType = "video";
       ctx.project.qa = {};
       saveProject(ctx.project);
@@ -7628,7 +7717,7 @@ tags: 3-6 \u0E41\u0E17\u0E47\u0E01\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22\u0E
       const targets = ctx.caps.channels.filter((c) => wanted.includes(c.key));
       if (targets.length === 0) return { ok: false, summary: "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E17\u0E35\u0E48\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E44\u0E27\u0E49 (\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E44\u0E14\u0E49\u0E17\u0E35\u0E48\u0E40\u0E21\u0E19\u0E39 \u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07\u0E40\u0E1C\u0E22\u0E41\u0E1E\u0E23\u0E48)" };
       const d = ctx.project.draft;
-      const url = `/articles/${encodeURIComponent(d.slug)}`;
+      const url = `${resolvePublicSiteBase()}/articles/${encodeURIComponent(d.slug)}`;
       const { data } = await llmJson(
         ctx,
         `\u0E04\u0E38\u0E13\u0E04\u0E37\u0E2D Publisher Agent \u0E1B\u0E23\u0E31\u0E1A\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E40\u0E2B\u0E21\u0E32\u0E30\u0E01\u0E31\u0E1A\u0E41\u0E15\u0E48\u0E25\u0E30\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E32\u0E07 \u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22 \u0E2A\u0E38\u0E20\u0E32\u0E1E \u0E01\u0E23\u0E30\u0E0A\u0E31\u0E1A \u0E44\u0E21\u0E48\u0E43\u0E0A\u0E49\u0E2D\u0E35\u0E42\u0E21\u0E08\u0E34 \u0E44\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19\u0E08\u0E23\u0E34\u0E07

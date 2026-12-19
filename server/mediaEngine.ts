@@ -1062,19 +1062,28 @@ export async function generateRealVideo(params: {
     getSettingValue('gemini_video_model') ||
     getSettingValue('vertex_veo_model');
 
-  const engine = geminiKey
-    ? await resolveLatestModel({
-        provider: 'gemini',
-        capability: 'video',
-        requestedModel: requestedEngine,
-        apiKeyOverride: geminiKey,
-      })
-    : await resolveLatestModel({
-        provider: 'vertex_veo',
-        capability: 'video',
-        requestedModel: requestedEngine,
-        apiKeyOverride: accessToken,
-      });
+  let engine = '';
+  try {
+    engine = geminiKey
+      ? await resolveLatestModel({
+          provider: 'gemini',
+          capability: 'video',
+          requestedModel: requestedEngine,
+          apiKeyOverride: geminiKey,
+        })
+      : await resolveLatestModel({
+          provider: 'vertex_veo',
+          capability: 'video',
+          requestedModel: requestedEngine,
+          apiKeyOverride: accessToken,
+        });
+  } catch (veoLookupErr) {
+    // If Gemini/Vertex key is invalid or lacks Veo permission, seamlessly fall back to OpenAI + FFmpeg on VPS
+    if (openaiKey && isLocalFfmpegAvailable()) {
+      return await generateRealVideo({ ...params, engine: 'openai-ffmpeg-motion' });
+    }
+    throw veoLookupErr;
+  }
 
   const geminiMethods = geminiKey ? await getGeminiModelMethods(geminiKey, engine) : [];
   const isLongRunningVeo =

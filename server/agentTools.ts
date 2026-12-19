@@ -25,7 +25,7 @@ import {
 } from './mediaEngine.ts';
 import { resolveLatestModel } from './modelRegistry.ts';
 import { searchKnowledge } from './knowledge.ts';
-import { dispatchSingleChannelReal } from './publishEngine.ts';
+import { dispatchSingleChannelReal, resolvePublicSiteBase } from './publishEngine.ts';
 import { validateSlug, uniqueSlug, isSlugTaken, setPostSlug, slugify } from './slug.ts';
 import {
   CATEGORY_IDS,
@@ -540,20 +540,37 @@ ${BRAND_RULES}
         };
       }
       const d = ctx.project.draft;
-      const prompt =
-        str(args.prompt, 900) ||
-        d.suggestedVideoPrompt ||
-        `Cinematic 8-second establishing shot illustrating "${d.title || ctx.project.brief}", Thai education setting, natural light, smooth camera movement, no text`;
-      const asset: any = await generateRealVideo({
-        prompt,
-        aspectRatio: '16:9',
-        durationSec: 8,
-        resolution: '720p',
-        workflowId: ctx.project.workflowId,
-        thaiSummary: d.title,
-        reviewStatus: 'approved',
-      });
-      ctx.project.media.video = { url: asset.fileUrl, assetId: asset.id, prompt };
+      let asset: any;
+      let usedPrompt = '';
+      if (ctx.caps.heygen) {
+        const thaiScript =
+          (ctx.project.videoPlan?.clips || []).map((c) => c.narration).filter(Boolean).join(' ') ||
+          `${d.title || ctx.project.brief} ${d.excerpt || ''}`.trim();
+        usedPrompt = thaiScript;
+        asset = await generateHeyGenAvatarVideo({
+          script: thaiScript,
+          aspectRatio: '16:9',
+          caption: true,
+          workflowId: ctx.project.workflowId,
+          thaiSummary: d.title,
+          reviewStatus: 'approved',
+        });
+      } else {
+        usedPrompt =
+          str(args.prompt, 900) ||
+          d.suggestedVideoPrompt ||
+          `Cinematic 8-second establishing shot illustrating "${d.title || ctx.project.brief}", Thai education setting, natural light, smooth camera movement, no text`;
+        asset = await generateRealVideo({
+          prompt: usedPrompt,
+          aspectRatio: '16:9',
+          durationSec: 8,
+          resolution: '720p',
+          workflowId: ctx.project.workflowId,
+          thaiSummary: d.title,
+          reviewStatus: 'approved',
+        });
+      }
+      ctx.project.media.video = { url: asset.fileUrl, assetId: asset.id, prompt: usedPrompt };
       ctx.project.draft.contentType = 'video';
       ctx.project.qa = {};
       saveProject(ctx.project);
@@ -742,7 +759,7 @@ tags: 3-6 แท็กภาษาไทยสั้น
       const targets = ctx.caps.channels.filter((c) => wanted.includes(c.key));
       if (targets.length === 0) return { ok: false, summary: 'ยังไม่มีช่องทางที่ตั้งค่าไว้ (ตั้งค่าได้ที่เมนู ช่องทางเผยแพร่)' };
       const d = ctx.project.draft;
-      const url = `/articles/${encodeURIComponent(d.slug)}`;
+      const url = `${resolvePublicSiteBase()}/articles/${encodeURIComponent(d.slug)}`;
       const { data } = await llmJson(
         ctx,
         `คุณคือ Publisher Agent ปรับข้อความให้เหมาะกับแต่ละช่องทาง ภาษาไทย สุภาพ กระชับ ไม่ใช้อีโมจิ ไม่เกินจริง
