@@ -450,7 +450,7 @@ export const AgentWorkspace: React.FC<Props> = ({
             cover: opts.cover,
             video: opts.video && Boolean(caps?.video),
             publish: opts.publish,
-            requireApproval: !opts.publish,
+            requireApproval: false,
             channels: opts.channels && opts.publish ? 'all' : undefined,
           })
         : await api.sendWorkspaceMessage(

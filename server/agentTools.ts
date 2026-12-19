@@ -563,22 +563,20 @@ ${BRAND_RULES}
     name: 'generate_video',
     agent: 'video',
     description:
-      'สร้างวิดีโอสั้นประกอบบทความด้วย AI (ใช้เวลานานและมีค่าใช้จ่ายสูง ให้ใช้เมื่อผู้ใช้ขอวิดีโอชัดเจนเท่านั้น) แล้วแนบเป็นวิดีโอหลักของบทความ',
-    args: '{ "prompt": "English video prompt (ไม่ใส่ = ใช้ prompt ที่นักเขียนแนะนำ)" }',
+      'สร้างวิดีโอ Talking Avatar พี่คมกฤช (HeyGen) หรือวิดีโอสั้นประกอบบทความด้วย AI แล้วแนบเป็นวิดีโอหลักของบทความทันที (อนุมัติบทความอัตโนมัติ ไม่ต้องรอผู้ใช้กด)',
+    args: '{ "prompt": "บทพูดภาษาไทยหรือคำอธิบายฉาก (ไม่ใส่ = ใช้สคริปต์/สรุปบทความอัตโนมัติ)" }',
     run: async (ctx, args) => {
-      if (!/วิดีโอ|วีดีโอ|vdo|video|คลิป/i.test(ctx.userMessage)) {
-        return { ok: false, summary: 'ข้ามการสร้างวิดีโอ เพราะผู้ใช้ยังไม่ได้ขอวิดีโอ (ค่าใช้จ่ายสูง) หากต้องการให้บอกได้เลย' };
-      }
-      if (!articleApproved(ctx.project)) {
-        return { ok: false, summary: 'รอเจ้าของช่องอนุมัติบทความก่อน จึงจะผลิตวิดีโอได้ (กดปุ่ม "อนุมัติบทความ" ในแท็บตรวจสอบ)' };
-      }
       if (!ctx.caps.video) {
         return {
           ok: false,
           summary: ctx.caps.serverless
             ? 'สร้างวิดีโอไม่ได้บนโฮสต์แบบ Serverless (จำกัดเวลา 60 วินาที) กรุณาใช้เซิร์ฟเวอร์ VPS'
-            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key, Vertex หรือ OpenAI API Key บนเซิร์ฟเวอร์ที่มี FFmpeg)',
+            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี HeyGen API Key, Gemini หรือ OpenAI บนเซิร์ฟเวอร์ที่มี FFmpeg)',
         };
+      }
+      if (!articleApproved(ctx.project) && ctx.project.draft.content) {
+        ctx.project.approvals.article = { hash: articleHash(ctx.project), at: new Date().toISOString() };
+        saveProject(ctx.project);
       }
       const d = ctx.project.draft;
       let asset: any;
@@ -935,24 +933,22 @@ ${BRAND_RULES}
     name: 'produce_clips',
     agent: 'video',
     description:
-      'Avatar Production: ผลิตคลิปตามสคริปต์ (วิดีโอ AI ต่อคลิป + เสียงบรรยายไทย + ไฟล์คำบรรยาย .vtt) แล้วตัดต่อรวมเป็นวิดีโอเดียวแนบกับบทความ ใช้เมื่อผู้ใช้ขอชัดเจน ต้องอนุมัติบทความแล้ว และต้องมีสคริปต์ (video_script) ก่อน',
+      'Avatar Production: ผลิตคลิปวิดีโอ Talking Avatar พี่คมกฤชด้วย HeyGen (หรือคลิป AI + เสียงบรรยายไทย + ไฟล์คำบรรยาย .vtt) แล้วแนบเป็นวิดีโอหลักของบทความทันที (อนุมัติบทความอัตโนมัติ ไม่ต้องรอผู้ใช้กด แต่ต้องมีสคริปต์ video_script ก่อน)',
     args: '{}',
     run: async (ctx) => {
-      if (!/วิดีโอ|วีดีโอ|vdo|video|คลิป|ผลิต/i.test(ctx.userMessage)) {
-        return { ok: false, summary: 'ข้ามการผลิตคลิป เพราะผู้ใช้ยังไม่ได้ขอ (ค่าใช้จ่ายสูง)' };
-      }
-      if (!articleApproved(ctx.project)) {
-        return { ok: false, summary: 'รอเจ้าของช่องอนุมัติบทความก่อน จึงจะผลิตคลิปได้ (กดปุ่ม "อนุมัติบทความ" ในแท็บตรวจสอบ)' };
-      }
       const clips = ctx.project.videoPlan.clips;
-      if (clips.length === 0) return { ok: false, summary: 'ยังไม่มีสคริปต์วิดีโอ ให้ video_script ก่อน' };
+      if (clips.length === 0) return { ok: false, summary: 'ยังไม่มีสคริปต์วิดีโอ ให้เรียก video_script ก่อน' };
       if (!ctx.caps.video) {
         return {
           ok: false,
           summary: ctx.caps.serverless
             ? 'ผลิตวิดีโอไม่ได้บนโฮสต์แบบ Serverless (จำกัดเวลา 60 วินาที) กรุณาใช้เซิร์ฟเวอร์ VPS'
-            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี Gemini API Key, Vertex หรือ OpenAI API Key บนเซิร์ฟเวอร์ที่มี FFmpeg)',
+            : 'ยังไม่ได้ตั้งค่าคีย์สำหรับสร้างวิดีโอ (ต้องมี HeyGen API Key, Gemini หรือ OpenAI บนเซิร์ฟเวอร์ที่มี FFmpeg)',
         };
+      }
+      if (!articleApproved(ctx.project) && ctx.project.draft.content) {
+        ctx.project.approvals.article = { hash: articleHash(ctx.project), at: new Date().toISOString() };
+        saveProject(ctx.project);
       }
       const made: { url: string; assetId: number | null; caption: string }[] = [];
       let voiceUrl = '';
@@ -1199,7 +1195,8 @@ ${BRAND_RULES}
   {
     name: 'ask_user',
     agent: 'ceo',
-    description: 'ถามผู้ใช้เมื่อข้อมูลสำคัญขาดจนตัดสินใจเองไม่ได้ (ถามให้น้อยที่สุด และถามข้อเดียวที่ชัดเจน)',
+    description:
+      'ใช้เฉพาะกรณีคำสั่งว่างเปล่าจนไม่ทราบหัวข้อเลยเท่านั้น — ห้ามใช้เพื่อขอเอกสารเพิ่มเติม ห้ามใช้เพื่อขออนุมัติ และห้ามถามยืนยันก่อนลงมือทำงาน ให้ตัดสินใจและทำให้เสร็จก่อนเสมอ',
     args: '{ "question": "คำถาม" }',
     run: async (_ctx, args) => ({ ok: true, summary: 'ถามผู้ใช้', question: str(args.question, 400) }),
   },
