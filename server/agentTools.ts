@@ -900,32 +900,63 @@ ${BRAND_RULES}
   {
     name: 'video_script',
     agent: 'script',
-    description: 'Video Script Agent: แปลงบทความที่อนุมัติแล้วเป็นสคริปต์วิดีโอสั้น 2-3 คลิป (บทพูด คำบรรยายบนจอ และ prompt ภาพ) เพื่อนำไปผลิตต่อ',
-    args: '{}',
-    run: async (ctx) => {
+    description:
+      'Video Script Agent: แปลงบทความเป็นสคริปต์วิดีโอ (รองรับทั้งคลิปสั้น 30 วิ และคลิปยาว 1-5 นาทีตามที่ผู้ใช้ระบุ เช่น 3 นาที = ~2,300 ตัวอักษรภาษาไทย)',
+    args: '{ "targetDurationSec": 180 (ไม่ใส่ = ตรวจจากคำสั่งผู้ใช้ เช่น 3 นาที = 180 วิ หรือค่าเริ่มต้น 30 วิ) }',
+    run: async (ctx, args) => {
       const d = requireDraft(ctx);
       if (!d) return { ok: false, summary: 'ยังไม่มีบทความให้แปลงเป็นสคริปต์' };
+
+      // Detect requested duration from explicit arg or user message (e.g., "3 นาที", "2 min", "180 วินาที")
+      let targetSec = Number(args?.targetDurationSec) || 0;
+      if (!targetSec) {
+        const minMatch = ctx.userMessage.match(/(\d+(?:\.\d+)?)\s*(?:นาที|min(?:ute)?s?)/i);
+        const secMatch = ctx.userMessage.match(/(\d+)\s*(?:วินาที|วิ\b|sec(?:ond)?s?)/i);
+        if (minMatch) targetSec = Math.round(parseFloat(minMatch[1]) * 60);
+        else if (secMatch) targetSec = parseInt(secMatch[1], 10);
+      }
+      targetSec = targetSec > 0 ? Math.max(15, Math.min(360, targetSec)) : 30;
+      const isLongForm = targetSec >= 60;
+      const clipCount = isLongForm ? Math.min(6, Math.max(4, Math.round(targetSec / 35))) : 3;
+      const secPerClip = Math.round(targetSec / clipCount);
+      // Thai natural presenter pace: ~760-820 characters per minute (~13 chars/sec)
+      const charsPerClip = isLongForm ? Math.max(360, Math.min(850, Math.round(secPerClip * 13))) : 220;
+
       const { data } = await llmJson(
         ctx,
-        `คุณคือ Video Script Agent แปลงบทความเป็นสคริปต์วิดีโอสั้น 2-3 คลิป เล่าต่อเนื่องกัน (เปิดประเด็น, สาระหลัก, ข้อสรุปและชวนอ่านต่อ)
+        `คุณคือ Video Script Agent เขียนสคริปต์บทพูดภาษาไทยสำหรับ "คมกฤช" พิธีกรช่อง "คมคิด by KOMKRIT" (ใช้สร้างวิดีโอ Talking Avatar ด้วย HeyGen)
 ${BRAND_RULES}
-แต่ละคลิป: title, durationSec (6-10), narration (บทพูดภาษาไทย ไม่เกิน 260 ตัวอักษร ใช้เฉพาะสิ่งที่มีในบทความ), subtitle (คำบรรยายบนจอ 1-2 บรรทัดสั้น), visualPrompt (English: ผู้นำเสนอหรือฉากประกอบที่สื่อความหมาย ไม่มีตัวอักษรในภาพ)
-ตอบ JSON: {"clips":[{"title":"","durationSec":8,"narration":"","subtitle":"","visualPrompt":""}]}`,
-        `บทความ:\n${JSON.stringify({ title: d.title, excerpt: d.excerpt, content: d.content.slice(0, 6000) })}`,
+เป้าหมายความยาวรวม: ประมาณ ${targetSec} วินาที (${(targetSec / 60).toFixed(1)} นาที) แบ่งเป็น ${clipCount} ช่วงต่อเนื่องกัน (เปิดประเด็นชวนติดตาม -> วิเคราะห์แก่นสำคัญและตัวอย่างจริง -> แนวทางนำไปใช้ -> สรุปข้อคิดคมกฤชและชวนติดตาม)
+ข้อกำหนดแต่ละช่วง (ต้องครบทุกช่วงและได้ความยาวจริงตามเป้า):
+- title: ชื่อช่วงสั้นกระชับ
+- durationSec: ประมาณ ${secPerClip} วินาที
+- narration: บทพูดภาษาไทยธรรมชาติเหมือนพี่คมกฤชพูดคุยหน้ากล้อง ความยาวช่วงละประมาณ ${charsPerClip} ตัวอักษร (ห้ามสั้นเกินไปเพื่อให้ได้ความยาววิดีโอใกล้เคียง ${targetSec} วินาทีจริง และห้ามใส่สัญลักษณ์ Markdown หรือวงเล็บกำกับเสียง)
+- subtitle: ข้อความสรุปสั้นขึ้นหน้าจอ 1-2 บรรทัด
+- visualPrompt: English description of the presenter/scene with no on-screen text
+ตอบ JSON เท่านั้น: {"clips":[{"title":"","durationSec":${secPerClip},"narration":"","subtitle":"","visualPrompt":""}]}`,
+        `บทความ:\n${JSON.stringify({ title: d.title, excerpt: d.excerpt, content: d.content.slice(0, 8000) })}`,
         (o) => {
           if (!Array.isArray(o.clips) || o.clips.length < 1) throw new Error('ผลลัพธ์ไม่ครบ: ไม่มีคลิป');
         }
       );
-      const clips = (data.clips as any[]).slice(0, 3).map((c, i) => ({
-        title: str(c?.title, 120) || `คลิป ${i + 1}`,
-        durationSec: Math.max(4, Math.min(10, Math.round(Number(c?.durationSec) || 8))),
-        narration: str(c?.narration, 300),
-        subtitle: str(c?.subtitle, 200) || str(c?.narration, 120),
+      const maxClipSec = isLongForm ? 90 : 15;
+      const maxNarrationLen = isLongForm ? 1200 : 350;
+      const clips = (data.clips as any[]).slice(0, isLongForm ? 6 : 3).map((c, i) => ({
+        title: str(c?.title, 120) || `ช่วงที่ ${i + 1}`,
+        durationSec: Math.max(4, Math.min(maxClipSec, Math.round(Number(c?.durationSec) || secPerClip))),
+        narration: str(c?.narration, maxNarrationLen),
+        subtitle: str(c?.subtitle, 220) || str(c?.narration, 120),
         visualPrompt: str(c?.visualPrompt, 600),
       }));
       ctx.project.videoPlan = { clips, updatedAt: new Date().toISOString() };
       saveProject(ctx.project);
-      return { ok: true, summary: `เขียนสคริปต์วิดีโอ ${clips.length} คลิป (รวม ${clips.reduce((a, c) => a + c.durationSec, 0)} วินาที)`, data: clips };
+      const totalChars = clips.reduce((a, c) => a + c.narration.length, 0);
+      const totalSec = clips.reduce((a, c) => a + c.durationSec, 0);
+      return {
+        ok: true,
+        summary: `เขียนสคริปต์วิดีโอ ${clips.length} ช่วง (ประมาณ ${totalSec} วินาที / บทพูด ${totalChars.toLocaleString()} ตัวอักษร)`,
+        data: clips,
+      };
     },
   },
 

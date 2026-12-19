@@ -790,8 +790,8 @@ export async function generateHeyGenAvatarVideo(params: {
     );
   }
 
-  // Poll GET /v3/videos/{video_id} until completed (up to ~6 minutes on VPS; 45s on serverless)
-  const maxPolls = IS_SERVERLESS ? 8 : 72;
+  // Poll GET /v3/videos/{video_id} until completed (up to 15 minutes on VPS for 3-5 min HD videos; 45s on serverless)
+  const maxPolls = IS_SERVERLESS ? 8 : 180;
   let finalVideoUrl = '';
   for (let i = 0; i < maxPolls; i++) {
     await new Promise((r) => setTimeout(r, 5000));
@@ -832,7 +832,7 @@ export async function generateHeyGenAvatarVideo(params: {
     );
   }
 
-  const dlResp = await fetch(finalVideoUrl, { signal: AbortSignal.timeout(90_000) });
+  const dlResp = await fetch(finalVideoUrl, { signal: AbortSignal.timeout(180_000) });
   if (!dlResp.ok) {
     throw new Error(`ดาวน์โหลดวิดีโอจาก HeyGen ไม่สำเร็จ (HTTP ${dlResp.status})`);
   }

@@ -32,7 +32,7 @@ import type { ChatAttachmentPayload } from './chatAttachment.ts';
 
 const MAX_STEPS = 10;
 const MAX_CALLS_PER_STEP = 5;
-const TIME_BUDGET_MS = IS_SERVERLESS ? 50_000 : 12 * 60_000;
+const TIME_BUDGET_MS = IS_SERVERLESS ? 50_000 : 25 * 60_000;
 
 const running = new Map<number, number>();
 export const isProjectRunning = (id: number) => running.has(id);
